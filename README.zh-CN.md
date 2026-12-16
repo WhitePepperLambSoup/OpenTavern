@@ -59,6 +59,18 @@ docker run --rm -v "<本项目文件夹>:/src" devkitpro/devkita64 bash /src/bui
 
 得到 `work/nx/tavern.nro`。可以用 `-e` 设置 `TITLE`、`AUTHOR` 和 `ICON`；不设置时，程序名为 OpenTavern，图标用 libnx 的默认图标。
 
+## 没有《星际争霸 II》也能试
+
+`demo/` 里有一个小例子，单位、数值和脚本都是自编的，用来检查脚本编译器、虚拟机和战斗模拟，不需要游戏，也不需要任何库。在项目文件夹里运行（Linux，或者装有 MinGW 的 Windows）：
+
+```sh
+mkdir work
+g++ -std=c++17 -O2 -w -pthread -o work/demo demo/demo.cpp src/galaxy.cpp src/host.cpp src/host_data.cpp src/battle.cpp src/battle_fx.cpp
+work/demo demo
+```
+
+两支小队会打一场，最后几行写明谁赢了。每次改动后，[自动流程](.github/workflows/ci.yml)也会做同样的检查。
+
 ## 用自己的游戏生成本地文件
 
 生成的东西都放在 `work\` 里，git 会忽略这个文件夹。在项目文件夹里依次运行：
@@ -118,9 +130,10 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/test_run.cpp`、`src/arena.cpp`、`src/test_compile.cpp`、`src/ask.cpp` | 不带画面的测试程序 |
 | `tools/` | 读取你自己的游戏、地图和录像，生成数据包，练习对局 |
 | `tools/armhost/` | 在模拟环境里运行 Switch 程序（MIT，许可证在该文件夹内） |
+| `demo/` | 不含游戏内容的小例子（CC0） |
 
 ## 许可
 
 Copyright (C) 2026 WhitePepperLambSoup
 
-采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)；`tools/armhost` 采用 MIT 许可。许可只适用于本仓库里的代码，不适用于游戏、地图，以及你用它们生成的文件。第三方权利和所用的库见 [NOTICE.md](NOTICE.md)。
+采用 GPL-3.0-or-later，见 [LICENSE](LICENSE)；`tools/armhost` 采用 MIT 许可，`demo` 采用 CC0-1.0。许可只适用于本仓库里的代码，不适用于游戏、地图，以及你用它们生成的文件。第三方权利和所用的库见 [NOTICE.md](NOTICE.md)。

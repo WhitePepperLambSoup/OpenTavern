@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Catalog>
+    <!-- sturdy, has to get close, cannot reach the air -->
+    <CUnit id="Brickling">
+        <LifeMax value="64"/>
+        <LifeArmor value="1"/>
+        <Speed value="2.7"/>
+        <Radius value="0.4"/>
+        <PlaneArray index="Ground" value="1"/>
+        <Attributes index="Armored" value="1"/>
+        <AbilArray Link="attack"/>
+        <WeaponArray Link="Chisel"/>
+    </CUnit>
+    <!-- slow, its steam hurts everything on the ground around the target -->
+    <CUnit id="Kettle">
+        <LifeMax value="130"/>
+        <Speed value="1.7"/>
+        <Radius value="0.7"/>
+        <PlaneArray index="Ground" value="1"/>
+        <Attributes index="Mechanical" value="1"/>
+        <AbilArray Link="attack"/>
+        <WeaponArray Link="Steam"/>
+    </CUnit>
+    <!-- flies, frail, shoots at anything -->
+    <CUnit id="Sparkmoth">
+        <LifeMax value="38"/>
+        <Speed value="3.3"/>
+        <Height value="3"/>
+        <Radius value="0.35"/>
+        <PlaneArray index="Air" value="1"/>
+        <Attributes index="Light" value="1"/>
+        <AbilArray Link="attack"/>
+        <WeaponArray Link="SparkThread"/>
+    </CUnit>
+    <CUnit id="Spark">
+        <PlaneArray index="Air" value="1"/>
+        <FlagArray index="Missile" value="1"/>
+    </CUnit>
+</Catalog>

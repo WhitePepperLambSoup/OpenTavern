@@ -1,0 +1,34 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash                     # with pipefail
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No game files
+        run: |
+          if git ls-files | grep -iE '\.(sc2[a-z]*|s2m[ahi]|m3a?|dds|tga|ogg|wav|mp3|ttf|ttc|otf|pak|rules|nro|elf|exe|png|jpe?g|bmp|gif)$'; then exit 1; fi
+      - name: Build
+        run: |
+          mkdir -p work
+          printf '%s\n' galaxy host host_data battle battle_fx | xargs -P 4 -I{} g++ -std=c++17 -O2 -w -c src/{}.cpp -o work/{}.o
+          all="work/galaxy.o work/host.o work/host_data.o work/battle.o work/battle_fx.o"
+          g++ -std=c++17 -O2 -w -o work/test_compile src/test_compile.cpp work/galaxy.o
+          for f in test_run arena ask; do g++ -std=c++17 -O2 -w -pthread -o work/$f src/$f.cpp $all; done
+          g++ -std=c++17 -O2 -w -pthread -o work/demo demo/demo.cpp $all
+      - name: Script compiler
+        run: work/test_compile MapScript demo
+      - name: Demo
+        run: |
+          work/demo demo | tee work/first.txt
+          work/demo demo > work/second.txt
+          cmp work/first.txt work/second.txt
+      - name: Tools
+        run: python3 -m compileall -q tools

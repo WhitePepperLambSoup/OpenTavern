@@ -59,6 +59,18 @@ docker run --rm -v "<this folder>:/src" devkitpro/devkita64 bash /src/build_nx.s
 
 This makes `work/nx/tavern.nro`. `TITLE`, `AUTHOR` and `ICON` can be set with `-e`; without them the program is called OpenTavern and has libnx's default icon.
 
+## Try it without StarCraft II
+
+`demo/` holds a small example with made-up units, numbers and script. It checks the script compiler, the virtual machine and the battle simulation, and needs neither the game nor any library. In the project folder, on Linux or on Windows with MinGW:
+
+```sh
+mkdir work
+g++ -std=c++17 -O2 -w -pthread -o work/demo demo/demo.cpp src/galaxy.cpp src/host.cpp src/host_data.cpp src/battle.cpp src/battle_fx.cpp
+work/demo demo
+```
+
+Two small teams fight, and the last lines say who won. The same is done for every change by [the workflow](.github/workflows/ci.yml).
+
 ## Make the local files from your own install
 
 Everything goes to `work\`, which git ignores. Run these in the project folder:
@@ -118,9 +130,10 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/test_run.cpp`, `src/arena.cpp`, `src/test_compile.cpp`, `src/ask.cpp` | programs without pictures, for tests |
 | `tools/` | reading your own install, map and replays; making the pack; practice matches |
 | `tools/armhost/` | the Switch program under emulation (MIT, see the licence there) |
+| `demo/` | example without game content (CC0) |
 
 ## Licence
 
 Copyright (C) 2026 WhitePepperLambSoup
 
-GPL-3.0-or-later, see [LICENSE](LICENSE); `tools/armhost` is under the MIT licence. The licence covers the code in this repository only, not the game, the map, or the files you make from them. Third-party rights and libraries: [NOTICE.md](NOTICE.md).
+GPL-3.0-or-later, see [LICENSE](LICENSE); `tools/armhost` is under the MIT licence, `demo` under CC0-1.0. The licence covers the code in this repository only, not the game, the map, or the files you make from them. Third-party rights and libraries: [NOTICE.md](NOTICE.md).

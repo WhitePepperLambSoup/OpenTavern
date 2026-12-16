@@ -17,6 +17,7 @@ Rights holders can reach the owner of this project through a GitHub Issue.
 - `tools/armhost` comes from [sts2-switch](https://github.com/WhitePepperLambSoup/sts2-switch) and stays under the MIT licence, see [tools/armhost/LICENSE](tools/armhost/LICENSE).
 - The table of particle fields in `tools/m3_fx.py` (order, sizes, versions) follows `structures.xml` of [m3addon](https://github.com/SC2Mapster/m3addon) by Florian Köberle and others, which is licensed under the GNU GPL, version 2 or later. The credits for the research into the m3 format are listed in that file.
 - The readers for CASC, MPQ, replay and m3 files in `tools/` are own code. These formats were worked out and described in public by others before, among them the authors of [CascLib](https://github.com/ladislav-zezula/CascLib), [StormLib](https://github.com/ladislav-zezula/StormLib), [s2protocol](https://github.com/Blizzard/s2protocol) and m3addon.
+- Everything in `demo` (units, numbers, names, script) was made up for this project and is dedicated to the public domain under CC0-1.0, see [demo/LICENSE](demo/LICENSE).
 
 ## Libraries
 

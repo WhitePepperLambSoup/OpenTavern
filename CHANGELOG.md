@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `demo/`: an example with made-up units and script, which checks a build without any game files.
+- A workflow that builds the parts without graphics on Linux and runs the example.
+
 ## 0.1.0 - 2026-12-17
 
 First public version.

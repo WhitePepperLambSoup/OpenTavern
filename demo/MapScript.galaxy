@@ -1,0 +1,84 @@
+// A fight between two small teams, to check a build without any game files. Units, numbers and text are made up.
+include "triggerlibs/engine"
+
+const int teams = 2;
+const int kinds = 3;
+string[kinds] kind;
+
+struct Side {
+    string name;
+    int[kinds] sent;
+};
+Side[teams + 1] side;
+
+void say(string s) { TriggerDebugOutput(0, StringToText(s), false); }
+
+// ---- the language itself
+int steps(int n) {
+    if (n == 1) { return 0; }
+    if (n % 2 == 0) { return 1 + steps(n / 2); }
+    return 1 + steps(3 * n + 1);
+}
+
+void expect(string what, bool ok) {
+    if (ok) { say("ok     " + what); } else { say("WRONG  " + what); }
+}
+
+void language() {
+    int i;
+    int sum = 0;
+    fixed f = 1.0;
+    string s = "";
+    for (i = 1; i <= 10; i += 1) { if (i == 4) { continue; } if (i == 9) { break; } sum += i; }
+    expect("loops", sum == 32);
+    expect("recursion", steps(27) == 111);
+    while (f < 100.0) { f = f * 2.5; }
+    expect("fractions " + FixedToString(f, 2), f > 244.0 && f < 244.3);
+    for (i = 0; i < kinds; i += 1) { s = s + kind[i] + " "; }
+    expect("strings", s == "Brickling Kettle Sparkmoth ");
+    expect("bits", ((6 << 2 | 1) ^ 9) == 16 && (~5 & 7) == 2);
+}
+
+// ---- the fight
+int alive(int team) { return UnitGroupCount(UnitGroup(null, team, null, null, 0), 1); }
+
+void enter(int team, fixed x) {
+    int k;
+    for (k = 0; k < kinds; k += 1) {
+        if (side[team].sent[k] > 0) { UnitCreate(side[team].sent[k], kind[k], 0, team, Point(x, 20.0 + 4.0 * k), 180.0 * (team - 1)); }
+    }
+    say(side[team].name + " enters with " + IntToString(side[team].sent[0]) + " Bricklings, " + IntToString(side[team].sent[1]) + " Kettles, " + IntToString(side[team].sent[2]) + " Sparkmoths");
+}
+
+void report(int team) {
+    unitgroup g = UnitGroup(null, team, null, null, 0);
+    unit u;
+    int i;
+    for (i = 1; i <= UnitGroupCount(g, 0); i += 1) {
+        u = UnitGroupUnit(g, i);
+        if (UnitIsAlive(u)) { say("  " + UnitGetType(u) + " with " + FixedToString(UnitGetPropertyFixed(u, c_life, true), 0) + " life"); }
+    }
+}
+
+bool fight(bool check, bool run) {
+    int team;
+    int winner;
+    enter(1, 18.0);
+    enter(2, 30.0);
+    for (team = 1; team <= teams; team += 1) { UnitGroupIssueOrder(UnitGroup(null, team, null, null, 0), OrderTargetingPoint(AbilityCommand("attack", 0), Point(24.0, 24.0)), 0); }
+    while (alive(1) > 0 && alive(2) > 0) { Wait(0.5, c_timeGame); }
+    winner = 1;
+    if (alive(1) == 0) { winner = 2; }
+    say("after " + FixedToString(GameGetMissionTime(), 1) + " seconds, still standing:");
+    report(winner);
+    say("winner: " + side[winner].name);
+    return true;
+}
+
+void InitMap() {
+    kind[0] = "Brickling"; kind[1] = "Kettle"; kind[2] = "Sparkmoth";
+    side[1].name = "Red"; side[1].sent[0] = 8; side[1].sent[1] = 0; side[1].sent[2] = 4;
+    side[2].name = "Blue"; side[2].sent[0] = 2; side[2].sent[1] = 2; side[2].sent[2] = 5;
+    language();
+    TriggerExecute(TriggerCreate("fight"), false, false);
+}

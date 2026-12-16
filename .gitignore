@@ -23,6 +23,11 @@
 *.ttc
 *.otf
 
+# ... except the example, which is made up
+!/demo/Base.SC2Data/
+!/demo/**/*.galaxy
+!/demo/**/*.xml
+
 # packs, programs, pictures
 *.pak
 *.rules

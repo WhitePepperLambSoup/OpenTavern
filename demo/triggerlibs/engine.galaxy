@@ -1,0 +1,24 @@
+// The engine functions and constants this example uses.
+const int c_timeGame = 0;
+const int c_life = 0;
+
+native void Wait (fixed seconds, int clock);
+native trigger TriggerCreate (string function);
+native void TriggerExecute (trigger t, bool check, bool wait);
+native void TriggerDebugOutput (int kind, text what, bool show);
+native string IntToString (int i);
+native string FixedToString (fixed f, int digits);
+native text StringToText (string s);
+native fixed GameGetMissionTime ();
+
+native point Point (fixed x, fixed y);
+native abilcmd AbilityCommand (string ability, int command);
+native order OrderTargetingPoint (abilcmd c, point at);
+native unitgroup UnitCreate (int count, string kind, int flags, int player, point at, fixed facing);
+native unitgroup UnitGroup (string kind, int player, region in, unitfilter f, int most);
+native void UnitGroupIssueOrder (unitgroup g, order o, int queue);
+native int UnitGroupCount (unitgroup g, int which);
+native unit UnitGroupUnit (unitgroup g, int i);
+native bool UnitIsAlive (unit u);
+native string UnitGetType (unit u);
+native fixed UnitGetPropertyFixed (unit u, int property, bool current);

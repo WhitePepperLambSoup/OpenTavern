@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Catalog>
+    <CWeapon id="Chisel">
+        <Range value="0.2"/>
+        <Period value="0.95"/>
+        <Options index="Melee" value="1"/>
+        <TargetFilters value="Ground,Visible;Player,Ally,Dead"/>
+        <Effect value="ChiselHit"/>
+    </CWeapon>
+    <CWeapon id="Steam">
+        <Range value="3"/>
+        <Period value="1.6"/>
+        <TargetFilters value="Ground,Visible;Player,Ally,Dead"/>
+        <Effect value="SteamHit"/>
+    </CWeapon>
+    <CWeapon id="SparkThread">
+        <Range value="4.5"/>
+        <Period value="1.1"/>
+        <TargetFilters value="Visible;Player,Ally,Dead"/>
+        <Effect value="SparkThrow"/>
+    </CWeapon>
+</Catalog>
