@@ -9,6 +9,7 @@
 
 double nowMs();
 
+namespace brain { struct Brain; }
 class Game {
 public:
     Host h;                                                     // only the simulation touches it once start() has been called
@@ -27,6 +28,8 @@ public:
     void stop();
     std::atomic<bool> renewing{false};                          // another match is asked for and being made ready
     std::atomic<int> match{0};                                  // how many there were before
+    std::atomic<bool> strong{true};                             // the computer players: trained, or the simpler written rules
+    void setStrong(bool on);                                    // from now on, and remembered
     void post(std::function<void(Host &)> f) { std::lock_guard<std::mutex> l(m); todo.push_back(std::move(f)); }
     bool scenes(SceneP &was, SceneP &is) { std::lock_guard<std::mutex> l(m); was = a; is = b; return (bool)b; }
 
@@ -36,6 +39,7 @@ private:
     std::vector<std::function<void(Host &)>> todo;
     SceneP a, b;
     std::string from, scripts;
+    std::shared_ptr<brain::Brain> mind;                         // the trained computer player
     bool steer = false;
     void again();
     void commands();

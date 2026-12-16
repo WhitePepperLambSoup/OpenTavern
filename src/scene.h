@@ -52,6 +52,7 @@ using SceneP = std::shared_ptr<const Scene>;
 struct SceneMaker {
     std::atomic<bool> enlarge{false};                 // the screen is small: larger buttons
     void widen(Scene &s) const;
+    void spread(Scene &s) const;                                // room for the two army values between the faces
     void forget() { sparks.clear(); held.clear(); cache.clear(); auras.clear(); }       // before another match
     std::unordered_map<std::string, int> looks;       // unit type, "a:"actor, "m:"model or file name -> appearance, filled by the renderer
     std::vector<float> length;                        // of each appearance as an effect, ms

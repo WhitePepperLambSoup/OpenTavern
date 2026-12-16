@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot; $work = "$root\work"; $out = Join-Path $target 'switch\tavern'
 if (-not $pack) { $pack = Get-ChildItem "$work\tavern.pak", "$work\tavern_new.pak" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1 | ForEach-Object FullName }
 $from = [ordered]@{ 'tavern.nro' = "$work\nx\tavern.nro"; 'tavern.rules' = "$work\tavern.rules"; 'tavern.pak' = $pack }
+if (Test-Path "$work\brain.net") { $from['brain.net'] = "$work\brain.net" } else { Write-Warning 'no work\brain.net: the computer players follow the written rules' }
 foreach ($k in $from.Keys) { if (-not $from[$k] -or -not (Test-Path $from[$k])) { throw "$k is missing: $($from[$k])" } }
 $nro = Get-Item $from['tavern.nro']
 $late = Get-ChildItem "$root\src\*" -Include *.cpp, *.h, *.inc | Where-Object { $_.Name -ne 'main_pc.cpp' -and $_.LastWriteTime -gt $nro.LastWriteTime }
@@ -20,7 +21,7 @@ OpenTavern Switch 版
 
 【复制】
 把 switch 文件夹整个复制到存储卡的根目录（提示合并时选“是”）。
-复制后应有：switch\tavern\tavern.nro、tavern.pak、tavern.rules。
+复制后应有：switch\tavern\tavern.nro、tavern.pak、tavern.rules、brain.net。
 
 【启动】
 1. 在主屏幕上按住 R 键不放，同时打开任意一个游戏，直到出现自制程序菜单。
@@ -42,6 +43,11 @@ R  刷新酒馆             L  升级酒馆
 ＋ 准备就绪             － 锁定酒馆
 按住左摇杆  显示按键说明
 同时按住 ＋ 和 － 一秒多  退出游戏
+右上角的 ≡ 按钮  按键说明、重新开始一局、电脑水平（高手 / 普通）、退出游戏
+
+【一局结束之后】
+被淘汰或者获胜后，先看地图自己的结算窗口，点“离开”会显示全部玩家的排名，
+然后可以选“再来一局”“继续观看”或“退出游戏”。
 
 【出问题时请带回这些文件】
 switch\tavern\log.txt          最近一次运行的记录

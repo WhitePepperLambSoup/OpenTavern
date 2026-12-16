@@ -1,4 +1,5 @@
 #include "game.h"
+#include "brain.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -13,9 +14,29 @@ bool Game::loadNow(const std::string &work, const std::string &src) {
     bool one = src.empty();                                       // no script folder given: everything comes from one file
     if (one ? !h.loadRules(work + "/tavern.rules") : !h.load(roots, data, work + "/map")) { error = h.vm.errors.empty() ? "map files not found in " + work : h.vm.errors[0]; return false; }
     h.onScreen = [](int, const std::string &, float &x, float &y) { x = y = 0; return true; };      // carried dialogs stay relative here; drawing adds the unit's place
+    mind = brain::attach(h);                                 // the trained computer player: brain.net beside the map data, without it the written rules play
+    if (auto n = std::make_shared<brain::Net>(); n->load(h.options.count("brain") ? h.options["brain"] : work + "/brain.net")) { mind->nets.push_back(n); mind->dice = h.seed | 1; }
+    if (note) note(mind->nets.empty() ? "computer players: written rules, no usable brain.net" : mind->map.good ? "computer players: brain.net" : "computer players: written rules, brain.net does not fit this version of the map");
+    if (mind->nets.empty() || !mind->map.good) strong = false;
+    else if (!match && !h.options.count("ai.net") && !h.bankDir.empty()) {
+        int on = 1;
+        if (FILE *f = fopen((h.bankDir + "/computer.txt").c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
+        strong = on != 0;
+        h.options["ai.net"] = on ? "1" : "0";
+    }
     if (looksReady) maker.listen(h);
     h.begin();
     return true;
+}
+void Game::setStrong(bool on) {
+    post([this, on](Host &h) {
+        if (!mind || mind->nets.empty() || !mind->map.good) return;
+        strong = on;
+        h.options["ai.net"] = on ? "1" : "0";
+        if (note) note(on ? "computer players: trained" : "computer players: written rules");
+        if (h.bankDir.empty()) return;
+        if (FILE *f = fopen((h.bankDir + "/computer.txt").c_str(), "w")) { fprintf(f, "%d\n", on ? 1 : 0); fclose(f); }
+    });
 }
 // Another match: everything the last one made goes, the player's settings and saved things stay.
 void Game::again() {
@@ -27,6 +48,7 @@ void Game::again() {
     int human = h.human, players = h.players;
     bool all = h.allComputers;
     uint32_t seed = (h.seed ^ (uint32_t)(t * 977)) * 1664525u | 1;
+    mind.reset();
     h.~Host();
     new (&h) Host;
     h.options = options; h.bankDir = bank; h.playerId = id; h.human = human; h.players = players; h.allComputers = all; h.seed = seed;
@@ -96,7 +118,9 @@ void Game::loop() {
         owed -= 62;
         publish();
         worst = std::max(worst, nowMs() - n);
-        if (n - noted > 30000) { if (note) note("game second " + std::to_string(h.now / 1000) + ": slowest step " + std::to_string((int)worst) + " ms; " + h.stats); noted = n; worst = 0; }
+        if (n - noted > 30000) { if (note) note("game second " + std::to_string(h.now / 1000) + ": slowest step " + std::to_string((int)worst) + " ms; " + h.stats);
+            if (note && mind && mind->thoughts) { char s[96]; snprintf(s, sizeof s, "computer players: %d decisions, %.2f ms each, longest %.2f ms", mind->thoughts, mind->spent / mind->thoughts, mind->longest); note(s); mind->thoughts = 0; mind->spent = mind->longest = 0; }
+            noted = n; worst = 0; }
     }
 }
 void Game::stop() { quit = true; if (th.joinable()) th.join(); sound.stop(); }
@@ -126,6 +150,7 @@ void Front::press(float x, float y, bool second, bool finger) {
     if (c >= Ui::AGAIN) {                                       // the port's own choices; from the page of the keys they are asked twice
         g.sound.play("UI_ActionButtonSelect");
         if (c == Ui::WATCH) { ui.ending = false; return; }
+        if (c == Ui::LEVEL) { g.setStrong(!g.strong); ui.sure = 0; return; }
         if (!ui.ending && ui.sure != c) { ui.sure = c; return; }
         if (c == Ui::AGAIN) { g.renewing = true; renewAt = nowMs(); } else leave = true;
         ui.menu = ui.ending = false; ui.sure = 0;
@@ -167,6 +192,7 @@ void Front::press(float x, float y, bool second, bool finger) {
 void Front::draw(const Scene &was, const Scene &is, float u, int W, int H) {
     auto mix = [&](float a, float b) { return a + (b - a) * u; };
     g.maker.enlarge = H < 900 && ui.padHelp;
+    ui.strong = g.strong;
     if (match != g.match) { match = g.match; sawEnd = ui.ending = ui.menu = own = false; ui.open = 0; hovered = 0; }
     if (is.ended && !sawEnd) { sawEnd = ui.ending = true; ui.menu = false; ui.open = 0; }
     bool jump = hypotf(is.cx - was.cx, is.cy - was.cy) > 12;

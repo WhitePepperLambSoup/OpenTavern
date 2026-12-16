@@ -8,7 +8,7 @@ $GCC -O2 -g -w -ffreestanding -fno-stack-protector -fno-builtin -fno-tree-loop-d
   -Wl,-Ttext=0x10000000 -Wl,-e,_start -Wl,--build-id=none /src/tools/armhost/armhost.c -o /tmp/armhost || exit 1
 chmod +x /tmp/armhost
 A=/tmp/sd/switch/tavern; mkdir -p $A
-[ -n "$KEEP" ] || { ln -sf /src/work/tavern.rules $A/tavern.rules; [ -f $A/tavern.pak ] || cp /src/work/tavern.pak $A/tavern.pak; }                            # the shared folder is far slower than an SD card
+[ -n "$KEEP" ] || { ln -sf ${RULES:-/src/work/tavern.rules} $A/tavern.rules; [ ! -f /src/work/brain.net ] || cp /src/work/brain.net $A/; [ -f $A/tavern.pak ] || cp /src/work/tavern.pak $A/tavern.pak; }                            # the shared folder is far slower than an SD card
 ulimit -c 0
 timeout -s USR2 -k 20 $SECS /tmp/armhost --root /tmp/sd --gpu "$@" ${OUT:-/src/work/nx}/tavern.elf sdmc:/switch/tavern/tavern.nro $ARGS > /tmp/out 2>&1
 echo "armhost exit $?"

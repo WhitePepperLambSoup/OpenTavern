@@ -115,6 +115,7 @@ struct Ord { std::string abil; int cmd = 0, kind = 0, x = 0, y = 0, unit = 0; };
 struct Battle;
 class Host {
     friend struct Battle;
+    friend struct NetEnv;                        // training matches, src/net
 public:
     std::shared_ptr<Battle> battle;
     gx::VM vm;

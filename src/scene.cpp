@@ -278,9 +278,22 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
     list("gv_playerHP", s.life); list("gv_e78EA9E5AEB6E69C80E7BB88E5908DE6ACA1", s.place);
     s.ended = h.ended;
     if (enlarge) widen(s);
+    spread(s);
     return sp;
 }
 // The map's buttons are made for a monitor and a mouse. On a small screen what sits in a corner grows out of that corner, the card and the windows grow where they are.
+// The map writes the two army values into one box, one from the left and one from the right: from ten thousand on they meet.
+// Each gets a half of its own, and the faces beside them move outwards by as much.
+void SceneMaker::spread(Scene &s) const {
+    SUi *a = nullptr, *b = nullptr;
+    for (auto &u : s.ui) { if (u.style == "_unit_res_A") a = &u; else if (u.style == "_unit_res_B") b = &u; }
+    if (!a || !b || a->owner != b->owner || fabsf(a->x - b->x) > 1 || fabsf(a->w - b->w) > 1 || a->text.empty() || b->text.empty()) return;
+    const float z = a->zoom, more = 25 * z, left = a->x - more, right = a->x + a->w + more, half = (right - left) / 2 - 5 * z, l = a->x, r = a->x + a->w;
+    for (auto &u : s.ui) if (u.type == 2 && u.y < 60 && u.image.find("ui_avatar") != std::string::npos) {
+        if (u.x + u.w <= l + 4 && u.x + u.w > l - 60) u.x -= more; else if (u.x >= r - 4 && u.x < r + 60) u.x += more;
+    }
+    a->x = left; a->w = half; b->x = right - half; b->w = half;
+}
 void SceneMaker::widen(Scene &s) const {
     const float W = 1200 * 16 / 9.f, H = 1200;
     struct Box { int owner, unit; float l = 1e9f, t = 1e9f, r = -1e9f, b = -1e9f; int buttons = 0, zone = 0; };

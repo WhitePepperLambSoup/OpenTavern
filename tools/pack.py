@@ -21,6 +21,7 @@ import land
 import pack_fx
 import pack_ui
 import terrain_view as tv
+import thin
 
 HERE, store = mv.HERE, mv.store
 SIZE = int(sys.argv[2]) if len(sys.argv) > 2 else 256
@@ -192,8 +193,11 @@ def model(data, used):
         if s.get("fades") and any(s["fades"] in q[1] for q in m.seq.values()):
             slides.append((len(parts), 16, s["fades"], 1.0))
             if not s["blend"]: s = dict(s, blend=1)
-        parts.append((len(idx), tri.size, s["blend"], bits, s.get("alpha", 1.0), num, names))
-        idx += tri.ravel().tolist()
+        mine = [x for x in slides if x[0] == len(parts)]
+        for k, (some, b, n2, n3) in enumerate(thin.cut(m, s, tri, bits | thin.both(m, s, tri), num, names, lambda p: texture(fetch(p), SIZE))):
+            if k: slides += [(len(parts), *x[1:]) for x in mine]
+            parts.append((len(idx), some.size, s["blend"], b, s.get("alpha", 1.0), n2, n3))
+            idx += some.ravel().tolist()
     if not parts and not clouds and not stains and not trails: raise ValueError("no ordinary surfaces")
     keep, inv = np.unique(np.array(idx, int), return_inverse=True)
     if len(keep) > 65535: raise ValueError("too many vertices")
@@ -472,14 +476,8 @@ def main():
     files["terrain"] = struct.pack("<4s4I", b"TER1", T["w"], T["h"], T["mw"], T["mh"]) + np.clip(np.round(((T["raw"][:, :, 0].astype(float) + T["raw"][:, :, 1]) * 1.544724e-04 - 2.010113) * 2000), 0, 65535).astype("<u2").tobytes() + bytes(T["blocks"]) + (L[0::2] << 4 | L[1::2]).astype(np.uint8).tobytes() + (cell & 4).astype("u1").tobytes() + T["raw"][:, :, 0].astype("<u2").tobytes()
     n, gone, nofont = pack_ui.interface(files)
     print("interface images %d, not found %d: %s | fonts not found: %s" % (n - len(gone), len(gone), " ".join(gone[:40]), nofont))
-    with open(sys.argv[1], "wb") as o:
-        head, at = b"", 0
-        for k, v in files.items():
-            kb = k.encode()
-            head += struct.pack("<H", len(kb)) + kb + struct.pack("<2I", at, len(v))
-            at += len(v) + (-len(v) % 16)
-        o.write(struct.pack("<4s2I", b"PAK1", len(files), len(head)) + head)
-        for v in files.values(): o.write(v + b"\0" * (-len(v) % 16))
+    thin.levels(files)
+    thin.write(sys.argv[1], files)
     print("units %d, with a model %d | models %d, textures %d, not readable %d" % (len(units), len(table), sum(k[:2] == "m/" for k in files), sum(k[:2] == "t/" for k in files), len(lost)))
     print("left out:", dict(bad.most_common()))
     print("no appearance defined:", " ".join(nobody))

@@ -102,7 +102,6 @@ static void NX_NORETURN gaveUp(const char *why) {
 void NX_NORETURN abort() { gaveUp("abort"); }                     // the graphics driver and the language's own checks end here
 void NX_NORETURN diagAbortWithResult(Result r) { char t[64]; snprintf(t, sizeof t, "system call failed: %04d-%04d", 2000 + R_MODULE(r), R_DESCRIPTION(r)); gaveUp(t); }
 }
-static const float PACK_SHARE = .9f;                             // how much of the pack is read while loading
 static std::atomic<uint32_t> beat{0};                            // pictures shown
 static std::atomic<int> phase{0};                                // 0 loading, 1 playing, 2 leaving
 static std::atomic<bool> silent{false};
@@ -190,6 +189,51 @@ static bool display(int W, int H) {
     return true;
 }
 
+// ---------------------------------------------------------------- clocks
+// Started over a game the program gets the slowest mode there is for the hands (graphics 307 MHz). The system has faster ones that games ask for; the fastest it grants is taken.
+static u32 modeBefore;
+static bool clkrst;
+static const char *rates() {                                     // what is in force right now
+    static char t[80];
+    u32 hz[3] = {};
+    const PcvModuleId id[3] = {PcvModuleId_CpuBus, PcvModuleId_GPU, PcvModuleId_EMC};
+    for (int i = 0; clkrst && i < 3; i++) {
+        ClkrstSession s;
+        if (R_FAILED(clkrstOpenSession(&s, id[i], 3))) continue;
+        if (R_FAILED(clkrstGetClockRate(&s, &hz[i]))) hz[i] = 0;
+        clkrstCloseSession(&s);
+    }
+    snprintf(t, sizeof t, "clocks %.0f/%.1f/%.0f MHz", hz[0] / 1e6, hz[1] / 1e6, hz[2] / 1e6);
+    return t;
+}
+static double ran() {                                            // ms this thread has really been at work, or less than nothing if the system does not say
+    u64 v = 0;
+    if (R_FAILED(svcGetInfo(&v, hosversionAtLeast(13, 0, 0) ? 25 : 0xF0000002, CUR_THREAD_HANDLE, UINT64_MAX))) return -1;
+    return armTicksToNs(v) / 1e6;
+}
+static void clocks() {
+    Result q = hosversionAtLeast(8, 0, 0) ? clkrstInitialize() : 1;
+    clkrst = R_SUCCEEDED(q);
+    if (!clkrst) say("clocks cannot be read: %x", q);
+    Result r = apmInitialize();
+    if (R_FAILED(r)) { say("no faster mode: %x", r); return; }
+    apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &modeBefore);
+    for (u32 m : {0x92220007u, 0x92220008u, 0x00020004u}) {       // graphics and memory: 460.8 and 1600, 460.8 and 1331, 384 and 1331 MHz
+        r = apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, m);
+        u32 now = 0;
+        Result b = apmGetPerformanceConfiguration(ApmPerformanceMode_Normal, &now);
+        say("mode for the hands: was %08x, asked for %08x: %x, now %08x (%x)", modeBefore, m, r, now, b);
+        if (R_SUCCEEDED(r) && (R_FAILED(b) || now == m)) break;
+    }
+}
+static void clocksBack() {
+    static bool did;
+    if (did) return;
+    did = true;
+    if (modeBefore) apmSetPerformanceConfiguration(ApmPerformanceMode_Normal, modeBefore);
+    if (clkrst) clkrstExit();
+}
+
 // ---------------------------------------------------------------- sound
 static void speaker(Sound *s) {
     crew[2] = threadGetSelf();
@@ -219,6 +263,7 @@ static void speaker(Sound *s) {
 static bool alive() { static bool over = false; if (!over && !appletMainLoop()) { over = true; say("the system asks to close"); } return !over; }
 static void NX_NORETURN finish() {
     appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+    clocksBack();
     if (ctx) { eglMakeCurrent(dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT); eglDestroyContext(dpy, ctx); }
     if (surf) eglDestroySurface(dpy, surf);
     if (dpy) eglTerminate(dpy);
@@ -237,7 +282,7 @@ static void fault(const std::string &what, Game &g, Front &f) {
         if (!done && at >= to) { done = true; g.speed = 1; say("test: arrived at game second %lld", at / 1000); } else if (!done) g.speed = 60;
         return;
     }
-    if (what == "fault=lighter") { if (++count % 1500 == 0) if (const char *w = f.r.lighter()) say("now with %s, gl error %x", w, glGetError()); return; }
+    if (what == "fault=lighter") { if (++count % 400 == 0) say("now with %s, gl error %x", f.r.ease((f.r.step + 1) % (Render::STEPS + 1)), glGetError()); return; }
     if (done) return;
     done = true;
     say("test: %s", what.c_str());
@@ -253,7 +298,7 @@ static std::string damage(const std::string &file, long long size, bool pack) {
     long long want = 0;
     if (pack) {
         Pak p;
-        if (p.open(file)) { for (auto &e : p.f) want = std::max(want, (long long)(e.second.first + e.second.second)); }
+        if (p.open(file)) { for (auto &e : p.f) want = std::max(want, (long long)(e.second.at + e.second.size)); }
         if (p.fp) fclose(p.fp);
         if (want && size >= want) return "";
     } else if (FILE *f = fopen(file.c_str(), "rb")) {
@@ -296,18 +341,17 @@ int main(int argc, char **argv) {
         notice();
         finish();
     }
-    long long packSize = 0;
     for (const char *f : {"/tavern.pak", "/tavern.rules"}) {
         struct stat st;
         if (stat((dir + f).c_str(), &st)) { sorry("缺少游戏文件", ("找不到 " + dir + f + "\n\n请把整个 tavern 文件夹复制到存储卡的 switch 文件夹里。").c_str()); finish(); }
         std::string e = damage(dir + f, st.st_size, f[8] == 'p');
         say("%s: %lld bytes%s", f, (long long)st.st_size, e.empty() ? "" : ", damaged");
         if (!e.empty()) { sorry("游戏文件有问题", (dir + f + "\n\n" + e).c_str()); finish(); }
-        if (f[8] == 'p') packSize = st.st_size;
     }
     mkdir((dir + "/save").c_str(), 0777);
     appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
     const int W = 1280, H = 720;
+    clocks();
     if (!display(W, H)) { sorry("图形初始化失败", "请保留 switch/tavern/log.txt 以便查找原因。"); finish(); }
     static AppletHookCookie hook;
     appletHook(&hook, [](AppletHookType t, void *) {
@@ -334,6 +378,7 @@ int main(int argc, char **argv) {
         phase = 2;
         g.stop();
         silent = true;
+        f.pak.stop();
         f.r.crew.stop();
         loud.join();
         guard.join();
@@ -343,23 +388,31 @@ int main(int argc, char **argv) {
         if (nowMs() - drew < 100) return;
         drew = nowMs();
         if (!alive()) end();
-        f.ui.loading(f.pak.got / (packSize * PACK_SHARE), "正在载入", W, H);
+        f.ui.loading(f.r.loaded() * .95f, "正在载入", W, H);
         eglSwapBuffers(dpy, surf);
     };
     guard.start([] { watch(&g); }, 2, 0x10000);
     g.start(dir, "");                                           // rules on the second core while this one fills the graphics memory
+    f.r.later = true;                                           // the script begins as soon as it is known what there is; pictures and models follow
     if (!f.init(dir + "/tavern.pak", [](const char *n) { return (void *)eglGetProcAddress(n); }, err, loading)) {
         sorry("图形初始化失败", err.c_str());
         end();
     }
     if (g.maker.looks.empty()) { sorry("游戏文件版本不对", "tavern.pak 与程序版本不一致，请重新复制整个 tavern 文件夹。"); end(); }
-    { double q = (nowMs() - t0) / 1000; say("pictures ready after %.1f s: %.0f MB read, %.0f MB/s; memory %zu MB, gl error %x", q, f.pak.got / 1e6, f.pak.got / 1e6 / q, memUsed(), glGetError()); }
+    say("what there is known after %.1f s, %s", (nowMs() - t0) / 1000, rates());
     loud.start([] { speaker(&g.sound); }, 2, 0x20000);
     f.r.crew.begin([] { if (threadGetSelf() != crew[0]) crew[3] = threadGetSelf(); });
     f.r.crew.wait();
-    while (alive() && !g.failed) { SceneP a, b; if (g.scenes(a, b) && a != b) break; drew = 0; loading(1); }
+    for (bool enough = false; alive() && !g.failed; loading(1)) {
+        SceneP a, b;
+        if (!enough && f.r.loaded() >= 1) { enough = true; double q = (nowMs() - t0) / 1000; say("enough for the first picture after %.1f s, memory %zu MB, gl error %x: %s", q, memUsed(), glGetError(), f.r.story().c_str()); }
+        if (enough && g.scenes(a, b) && a != b) break;
+        if (!f.r.load(60, err)) { sorry("图形初始化失败", err.c_str()); end(); }
+        if (f.r.whole()) svcSleepThread(10000000);
+    }
     if (g.failed) { sorry("规则载入失败", ("tavern.rules 无法使用，请重新复制整个 tavern 文件夹。\n\n" + g.error).c_str()); end(); }
     say("game running after %.1f s, memory %zu MB", (nowMs() - t0) / 1000, memUsed());
+    f.pak.playing = true;
     appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
 
     PadState pad;
@@ -369,8 +422,11 @@ int main(int argc, char **argv) {
     static const std::pair<u64, int> map[] = {{HidNpadButton_A, Input::A}, {HidNpadButton_B, Input::B}, {HidNpadButton_X, Input::X}, {HidNpadButton_Y, Input::Y}, {HidNpadButton_L, Input::L}, {HidNpadButton_R, Input::R},
         {HidNpadButton_ZL, Input::ZL}, {HidNpadButton_ZR, Input::ZR}, {HidNpadButton_Plus, Input::PLUS}, {HidNpadButton_Minus, Input::MINUS}, {HidNpadButton_StickL, Input::LS}, {HidNpadButton_StickR, Input::RS},
         {HidNpadButton_Left, Input::LEFT}, {HidNpadButton_Right, Input::RIGHT}, {HidNpadButton_Up, Input::UP}, {HidNpadButton_Down, Input::DOWN}};
-    double prev = nowMs(), noted = prev, leave = 0, sum = 0, worst = 0, waited = 0;
-    int frames = 0, slow = 0, heavy = 0;
+    double prev = nowMs(), noted = prev, leave = 0, sum = 0, worst = 0, swapped = 0, window = 0, blocked = 0, drawing = 0, sending = 0;
+    int frames = 0, heavy = 0;
+    // how easy the picture is made: looked at every half second, in both directions
+    struct { double from, frame = 0, wait = 0, chip0 = 0, up = 0, patience = 6000; int n = 0, timed0 = 0, calm = 0; } ease;
+    ease.from = prev;
     phase = 1;
     while (alive()) {
         double n = nowMs();
@@ -387,21 +443,54 @@ int main(int argc, char **argv) {
         HidTouchScreenState t = {};
         if (hidGetTouchScreenStates(&t, 1)) for (int i = 0; i < t.count && i < 4; i++) in.touch.push_back({(int)t.touches[i].finger_id, t.touches[i].x * W / 1280.f, t.touches[i].y * H / 720.f});
         if (argc > 1 && n - t0 > 20000) fault(argv[1], g, f);
+        if (!f.r.whole()) {                                     // what the first picture did not need
+            double t = nowMs();
+            f.r.load(3, err);
+            sending += nowMs() - t;
+            if (f.r.whole()) say("everything there after %.1f s, memory %zu MB, gl error %x: %s", (nowMs() - t0) / 1000, memUsed(), glGetError(), f.r.story().c_str());
+        }
+        auto &p = f.r.spent;
+        Meter &chip = f.r.meter;
+        const double before = p[4] + f.r.small.took, f0 = nowMs(), w0 = p[7], late0 = p[1], r0 = ran();
         f.frame(in, W, H, dt);
         if (f.leave) break;
         double took = nowMs() - n;
+        chip.done(Meter::FACE); chip.end();
+        const double shut = p[4] + f.r.small.took - before;       // shut: until the window was free again
+        drawing += nowMs() - f0 - (p[7] - w0);
         eglSwapBuffers(dpy, surf);
-        double whole = nowMs() - n;
-        beat++; frames++; sum += took; waited += whole - took; worst = std::max(worst, whole);
-        if (whole > 45 && whole - took > 18) slow++; else if (slow) slow--;       // only where the graphics chip is what everybody waits for
-        if (slow > 120) { if (const char *what = f.r.lighter()) say("picture too slow, now with %s", what); slow = 0; }
-        if (took > 45) heavy++; else if (heavy) heavy--;
-        if (heavy > 150 && f.r.dustMost > 2000) { f.r.dustMost = 2000; say("too much work for a picture, now with fewer particles"); }
+        const double whole = nowMs() - n;
+        const double late = p[1] - late0, r1 = ran(), work = r0 >= 0 && r1 > r0 ? std::min(r1 - r0, took) : took - shut - late, stuck = std::max(0., took - shut - late - work);      // stuck: somewhere else in the driver, its list for the chip is full
+        beat++; frames++; sum += work; window += shut; swapped += whole - took; blocked += stuck; worst = std::max(worst, whole);
+        if (work > 40) heavy++; else if (heavy) heavy--;
+        if (heavy > 60 && f.r.dustMost > 2000) { f.r.dustMost = 2000; heavy = 0; say("too much work for a picture, now with fewer particles"); }
+        ease.n++; ease.frame += whole; ease.wait += shut + stuck + whole - took;
+        if (n - ease.from > 500 && ease.n > 3 && !(argc > 1 && !strcmp(argv[1], "fault=lighter"))) {
+            const double frame = ease.frame / ease.n, wait = ease.wait / ease.n;
+            const int timed = chip.frames - ease.timed0;
+            const double busy = timed > 0 ? (chip.busy() - ease.chip0) / timed : 0;                  // what the chip needed, if it tells
+            const bool its = timed > 0 ? busy > frame * .7 && wait > frame * .12 : wait > frame * .35;                          // the chip is what everybody waits for
+            int to = f.r.step;
+            if (frame > 38 && its) to += frame > 60 ? 2 : 1;
+            ease.calm = (timed > 0 ? busy < 17 : frame < 20) && frame < 34 ? ease.calm + (int)(n - ease.from) : 0;
+            if (to == f.r.step && to && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
+            if (to > Render::STEPS) to = Render::STEPS;
+            if (to != f.r.step) {
+                if (to > f.r.step) { ease.calm = 0; if (ease.up && n - ease.up < 15000) ease.patience = std::min(120000., ease.patience * 2); }     // the last step back was too early
+                say("%.0f ms a picture, %.1f ms of it the chip, %.1f ms waiting: now step %d, %s", frame, busy, wait, to, f.r.ease(to));
+            }
+            ease.from = n; ease.n = 0; ease.frame = ease.wait = 0; ease.chip0 = chip.busy(); ease.timed0 = chip.frames;
+        }
         if (n - noted > 15000) {
-            auto &p = f.r.spent;
-            say("%.0f frames per second, %.1f ms of work (bones %.1f, ground %.1f, units %.1f, particles late %.1f) and %.1f ms of waiting, slowest %.0f ms; %d units, %d triangles, %d particles; %d sounds, %d left out; game second %lld, %d ms late; memory %zu of %zu MB, %zu for pictures; gl error %x", frames * 1000.0 / (n - noted), sum / frames, p[0] / frames, p[2] / frames, p[3] / frames, p[1] / frames, waited / frames, worst,
-                f.r.drawn, f.r.triangles, f.r.specks, (int)g.sound.started, (int)g.sound.dropped, (long long)g.h.now / 1000, (int)g.behind, memUsed(), memHeap(), heapPictures() >> 20, glGetError());
-            noted = n; frames = 0; sum = worst = waited = 0; p[0] = p[1] = p[2] = p[3] = 0;
+            const double k = 1. / frames;
+            say("%.0f frames per second, slowest %.0f ms, step %d, %s\n          processor %.1f ms: bones %.1f, shadows %.1f, ground %.1f, units %.1f, particles %.1f (late %.1f), interface %.1f, new things %.1f; waiting %.1f for the window, %.1f in the driver, %.1f for the screen\n"
+                "          chip %.1f ms: shadows %.1f, units %.1f, ground %.1f, marks %.1f, see-through %.1f, particles %.1f, interface %.1f, idle %.1f (%d pictures timed, %d not, one tick %.3f ns)\n"
+                "          %d units, %d triangles and %d for shadows, %d particles; %d sounds, %d left out; game second %lld, %d ms late; memory %zu of %zu MB, %zu for pictures; gl error %x",
+                frames * 1000.0 / (n - noted), worst, f.r.step, rates(), sum * k, p[0] * k, p[5] * k, p[2] * k, p[3] * k, p[6] * k, p[1] * k, drawing * k, sending * k, window * k, blocked * k, swapped * k,
+                chip.frames ? chip.busy() / chip.frames : 0., chip.each(Meter::SHADOW), chip.each(Meter::SOLID), chip.each(Meter::GROUND), chip.each(Meter::MARKS), chip.each(Meter::SEE), chip.each(Meter::DUST), chip.each(Meter::FACE), chip.each(Meter::GAP), chip.frames, chip.lost, chip.rate,
+                f.r.drawn, f.r.triangles, f.r.cast, f.r.specks, (int)g.sound.started, (int)g.sound.dropped, (long long)g.h.now / 1000, (int)g.behind, memUsed(), memHeap(), heapPictures() >> 20, glGetError());
+            noted = n; frames = 0; sum = worst = swapped = window = blocked = drawing = sending = 0; chip.clear(); ease.chip0 = 0; ease.timed0 = 0; f.r.small.took = 0;
+            for (double &q : f.r.spent) q = 0;
         }
     }
     end();

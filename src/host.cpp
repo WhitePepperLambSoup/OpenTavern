@@ -480,6 +480,9 @@ void Host::bindAll() {
     N(EngineWeight) auto o = weights.find(S(0)); return o == weights.end() ? a[1] : o->second; E
     N(EngineName) return a[0]; E
     N(EngineReport) reports.push_back(S(0)); E
+    N(NetThink) return 0; E                                       // brain.cpp puts the real ones here
+    N(NetTold) return 0; E
+    N(EngineAs) if (cur) cur->c.player = a[0]; E
     N(PlayerType) return a[0] == human && !allComputers ? C("c_playerTypeUser") : a[0] >= 1 && a[0] <= players ? C("c_playerTypeComputer") : C("c_playerTypeNone"); E
     N(PlayerName) return vm.str(a[0] == human ? "玩家" : "电脑 " + std::to_string(a[0])); E
     N(PlayerHandle) return vm.str(a[0] == human ? playerId : ""); E

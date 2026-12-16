@@ -1,7 +1,8 @@
 """Turns the readable script src/tavern_ai.txt into a .galaxy file with the names as the map's script spells them."""
 import re, os
 W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-src = open(W + "/work/map/MapScript.galaxy", encoding="utf-8", errors="replace").read()
+MAP = os.environ.get("TAVERN_WORK", W + "/work")
+src = open(MAP + "/map/MapScript.galaxy", encoding="utf-8", errors="replace").read()
 
 
 def read(tok):
@@ -24,7 +25,7 @@ def put(m):
 
 
 for f in ("tavern_ai",):
-    text, bad = open(W + "/src/" + f + ".txt", encoding="utf-8").read(), set()
+    text, bad = open(W + "/src/" + f + ".txt", encoding="utf-8-sig").read(), set()
     out = "\n".join("" if l.lstrip().startswith("//") else re.sub(r"[A-Za-z_\u3000-\u9fff][A-Za-z0-9_\u3000-\u9fff]*", put, l.split(" // ")[0]) for l in text.split("\n"))
     for b in sorted(bad): print("unknown name:", b, [n for n in names if b[3:6] in n][:6])
     open(W + "/src/" + f + ".galaxy", "w", encoding="utf-8", newline="\n").write(out)

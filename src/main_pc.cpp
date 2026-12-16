@@ -49,6 +49,48 @@ static bool bmp(const char *file) {
     fclose(o);
     return true;
 }
+// What each part of a picture costs: the middle of many timings, then what the chip counted.
+static void timing(Front &f, const Scene &a, const Scene &b, int sec, int times) {
+    static const char *part[Meter::PARTS] = {"shadow", "gap", "solid", "ground", "marks", "see", "dust", "face"};
+    Meter &m = f.r.meter;
+    std::vector<double> all[Meter::PARTS + 1];
+    for (int k = 0; k < times; k++) {
+        f.draw(a, b, 1, W, H);
+        m.done(Meter::FACE); m.end();
+        glFinish();
+        m.clear(); m.collect();
+        if (m.frames) { for (int i = 0; i < Meter::PARTS; i++) all[i].push_back(m.ms[i]); all[Meter::PARTS].push_back(m.whole); }
+    }
+    auto mid = [](std::vector<double> &v) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[v.size() / 4]; };
+    printf("chip %d s:", sec);
+    for (int i = 0; i < Meter::PARTS; i++) printf(" %s %.3f", part[i], mid(all[i]));
+    printf(" all %.3f ms\n", mid(all[Meter::PARTS]));
+    static const unsigned kind[] = {0x82EE, 0x82EF, 0x82F0, 0x82F7, 0x82F4, GL_SAMPLES_PASSED};      // vertices and primitives handed over, vertex shader runs, primitives left after clipping, fragment shader runs, pixels written
+    static unsigned q[Meter::PARTS + 1][6];
+    const char *ext = nullptr;
+    auto gi = (PFNGLGETSTRINGIPROC)wglGetProcAddress("glGetStringi");
+    int n = 0, have = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &n);
+    for (int i = 0; i < n; i++) if (!strcmp((const char *)gi(GL_EXTENSIONS, i), "GL_ARB_pipeline_statistics_query")) have = 1;
+    if (!have) { printf("no counters\n"); return; }
+    if (!q[0][0]) for (auto &r : q) pGenQueries(6, r);
+    int open = -1, order = 0;
+    int who[Meter::PARTS + 1];
+    m.tap = [&](int p) {
+        if (open >= 0) { for (int i = 0; i < 6; i++) pEndQuery(kind[i]); who[open] = p; }
+        if (p == Meter::FACE) { open = -1; return; }
+        open = order++;
+        for (int i = 0; i < 6; i++) pBeginQuery(kind[i], q[open][i]);
+    };
+    f.draw(a, b, 1, W, H);
+    m.done(Meter::FACE); m.end();
+    m.tap = nullptr;
+    for (int k = 0; k < order; k++) {
+        GLuint64 v[6] = {};
+        for (int i = 0; i < 6; i++) pGetQueryObjectui64v(q[k][i], GL_QUERY_RESULT, &v[i]);
+        printf("  %-7s vertices %9llu triangles %8llu vs %8llu clipped %8llu fs %9llu pixels %9llu\n", part[who[k]], v[0], v[1], v[2], v[3], v[4], v[5]);
+    }
+}
 // Sound output: four buffers of 1024 frames in turn.
 static std::atomic<bool> silent{false};
 static void speaker(Sound *s) {
@@ -77,6 +119,8 @@ int main(int argc, char **argv) {
     std::vector<Shot> shots;
     float zoom = 1, small = 1;
     double runFor = 0;
+    int bench = 0;
+    bool bare = false, kinds = false;
     std::string wav, gallery;
     std::vector<std::string> views;
     bool plain = false;
@@ -89,6 +133,9 @@ int main(int argc, char **argv) {
         if (k == "pak") pak = v;
         else if (k == "size") sscanf(v.c_str(), "%dx%d", &W, &H);
         else if (k == "wav") wav = v;
+        else if (k == "bench") bench = atoi(v.c_str());             // after every shot: so many pictures of the same moment, and what each part of them costs the graphics chip
+        else if (k == "kinds") kinds = v == "1";                    // which programs the surfaces of the pack ask for
+        else if (k == "bare") bare = v == "1";                      // shots without the interface
         else if (k == "ground") plain = v == "simple";                  // ground=simple: without bumps and gloss, for comparing
         else if (k == "cam" || k == "view") views.push_back(k == "cam" ? work + "/shots/cam::" + v : v);      // view=<file without ending>:<light or nothing>:x,y[,dist]  a picture of any place after the shots, with its time
         else if (k == "gallery") gallery = v;                    // <prefix>:<u, a or m>:<s, w, a or d>  every look of a kind in rows, as pictures
@@ -113,7 +160,7 @@ int main(int argc, char **argv) {
     HWND w = CreateWindowA("tavern", "OpenTavern", style, 60, 40, r.right - r.left, r.bottom - r.top, nullptr, nullptr, c.hInstance, nullptr);
     HDC dc = GetDC(w);
     PIXELFORMATDESCRIPTOR p{sizeof p, 1, PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, PFD_TYPE_RGBA, 32};
-    p.cDepthBits = 24;
+    p.cDepthBits = 24; p.cStencilBits = 8;
     SetPixelFormat(dc, ChoosePixelFormat(dc, &p), &p);
     HGLRC g0 = wglCreateContext(dc);
     wglMakeCurrent(dc, g0);
@@ -130,7 +177,8 @@ int main(int argc, char **argv) {
     double t0 = nowMs();
     if (!shots.empty()) {                                     // unattended: step the game by hand
         if (!f.init(pak, proc2, err, nullptr)) return printf("graphics start failed: %s\n", err.c_str()), 1;
-        printf("pack loaded in %.0f ms\n", nowMs() - t0);
+        printf("pack loaded in %.0f ms: %s\n", nowMs() - t0, f.r.story().c_str());
+        if (kinds) for (auto &q : f.r.asked()) printf("kind %x: %d\n", q.first, q.second);
         if (!g.loadNow(work, src)) return printf("map failed to load: %s\n", g.error.c_str()), 1;
         int last = 0;
         for (auto &s : shots) last = std::max(last, s.sec);
@@ -178,6 +226,7 @@ int main(int argc, char **argv) {
             if (act) g.stepNow(124);
             for (auto &s : shots) if (s.sec == sec) {
                 g.scenes(a, b);
+                if (bare) { auto q = std::make_shared<Scene>(*b); q->ui.clear(); q->tags.clear(); q->msgs.clear(); q->fade = 0; a = b = q; }
                 f.draw(*a, *b, 1, W, H);
                 if (hover) { Sleep(150); }
                 double n = nowMs();
@@ -196,6 +245,7 @@ int main(int argc, char **argv) {
                 int buttons = 0;
                 for (auto &u : b->ui) buttons += u.type == 3;
                 printf("shot %s at %d s: camera %.1f,%.1f,%.1f, %d units, %d triangles, %d particles, %zu interface parts, %d buttons, %.1f ms, gl error %d, frames %llx, %s\n", s.file.c_str(), sec, f.cam.x, f.cam.y, f.cam.dist, f.r.drawn, f.r.triangles, f.r.specks, b->ui.size(), buttons, nowMs() - n, (int)glGetError(), (unsigned long long)b->frames, bmp(s.file.c_str()) ? "saved" : "NOT SAVED");
+                if (bench) timing(f, *a, *b, sec, bench);
             }
         }
         if (!gallery.empty()) {

@@ -722,8 +722,9 @@ void Ui::page(float mx, float my, bool pointer) {
         boxes.push_back({PAGE + go[i].key, x, y, w, h, true, false, 3});
     }
     x = (W - 1500 * S) / 2; y += h + 14 * S;
-    choice(sure == AGAIN ? "再按一次，放弃本局重新开始" : "重新开始一局", AGAIN, x + 3 * S, y, 744 * S, 100 * S, mx, my, pointer);
-    choice(sure == LEAVE ? "再按一次，退出游戏" : "退出游戏", LEAVE, x + 753 * S, y, 744 * S, 100 * S, mx, my, pointer);
+    choice(sure == AGAIN ? "再按一次，重新开始" : "重新开始一局", AGAIN, x + 3 * S, y, 494 * S, 100 * S, mx, my, pointer);
+    choice(strong ? "电脑水平：高手" : "电脑水平：普通", LEVEL, x + 503 * S, y, 494 * S, 100 * S, mx, my, pointer);
+    choice(sure == LEAVE ? "再按一次，退出游戏" : "退出游戏", LEAVE, x + 1003 * S, y, 494 * S, 100 * S, mx, my, pointer);
 }
 void Ui::help(int w, int h) { W = w; H = h; S = H / 1200.0f; begin(); keysTable(); flush(); glDisable(GL_BLEND); }
 void Ui::label(const std::string &t, float x, float y, float size, uint32_t c, int w, int h) {

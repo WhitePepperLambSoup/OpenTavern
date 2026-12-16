@@ -4,7 +4,7 @@ param([string]$freetype)
 $w = $PSScriptRoot
 if (-not $freetype) { $freetype = Join-Path (Split-Path (Split-Path (Get-Command g++).Source)) 'include\freetype2' }
 New-Item -ItemType Directory -Force "$w\work" | Out-Null
-$all = 'galaxy','host','host_data','battle','battle_fx' | ForEach-Object { "$w\src\$_.cpp" }
+$all = 'galaxy','host','host_data','battle','battle_fx','brain' | ForEach-Object { "$w\src\$_.cpp" }
 $gui = 'scene','render','ui','sound','game','main_pc' | ForEach-Object { "$w\src\$_.cpp" }
 g++ -std=c++17 -O2 -w -static -o "$w\work\test_run.exe" @all "$w\src\test_run.cpp"
 if ($LASTEXITCODE -ne 0) { exit 1 }

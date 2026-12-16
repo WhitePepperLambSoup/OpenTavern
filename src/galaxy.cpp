@@ -681,6 +681,7 @@ bool VM::compile(const std::string &entry) {
         c.include(entry);
         c.patch = true;
         if (loader("tavern_ai", pre)) c.include("tavern_ai");
+        if (loader("net_fast", pre)) c.include("net_fast");                                         // training only: no fights, no drawing
         for (auto &g : c.globals) globalAt[g.first] = g.second.addr;
     } catch (const std::exception &x) {
         errors.push_back(x.what());
@@ -770,6 +771,12 @@ void VM::join() {
     }
 }
 
+#ifdef GX_PROF
+volatile int gxFn = 0, gxNative = 0;
+#define PROF(x) x
+#else
+#define PROF(x)
+#endif
 void VM::run(Thread &t, int64_t maxOps) {
     if (t.done) return;
     t.yield = false;
@@ -859,6 +866,7 @@ void VM::run(Thread &t, int64_t maxOps) {
         std::fill(sp, fp + f.frame, 0);
         sp = fp + f.frame;
         t.fn = fn; pc = c + f.pc;
+        PROF(gxFn = fn;)
         NEXT;
     }
     O_NATIVE: {
@@ -869,7 +877,9 @@ void VM::run(Thread &t, int64_t maxOps) {
         sp -= f.params;
         for (int i = 0; i < f.params && i < 24; i++) args[i] = sp[i];
         t.pc = (int)(pc - c);
+        PROF(gxNative = fn;)
         int32_t r = bound[fn] ? bound[fn](*this, t, args) : 0;
+        PROF(gxNative = 0;)
         if (f.ret) *sp++ = r;
         if (--left <= 0) { fail("script ran too long"); return; }
         if (t.yield || t.done) { keep(); return; }
@@ -882,6 +892,7 @@ void VM::run(Thread &t, int64_t maxOps) {
         bool has = fast[t.fn].ret;
         auto &q = t.fr.back();
         t.fn = q.fn; pc = c + q.pc; fp = base + q.fp;
+        PROF(gxFn = t.fn;)
         t.fr.pop_back();
         if (has) *sp++ = v;
         NEXT;

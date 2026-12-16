@@ -1,18 +1,17 @@
 """Which pictures do the models in a pack ask for that the pack does not hold? python tools/holes.py <pack>"""
 import struct, sys, re, collections
-d = open(sys.argv[1], 'rb').read()
-n, hl = struct.unpack_from('<2I', d, 4)
-at, F = 12, {}
-for _ in range(n):
-    k = struct.unpack_from('<H', d, at)[0]; name = d[at + 2:at + 2 + k].decode(); o, s = struct.unpack_from('<2I', d, at + 2 + k); at += 10 + k
-    F[name] = (12 + hl + o, s)
+import thin
+f, T = thin.table(sys.argv[1])
+F, d = {}, bytearray()
+for name in T: v = thin.get(f, T, name) if name[:2] in ('m/', 'un') else b''; F[name] = (len(d), len(v)); d += v
+d = bytes(d)
 units = collections.defaultdict(list)
 for l in d[F['units.tsv'][0]:sum(F['units.tsv'])].decode().splitlines():
     u, m = l.split('\t')[:2]; units[m].append(u)
 tex = {k[2:] for k in F if k[:2] == 't/'}
 miss, whole = collections.defaultdict(set), []
 for k, (o, s) in F.items():
-    if k[:2] != 'm/' or d[o:o + 4] != b'MDL8': continue
+    if k[:2] != 'm/' or d[o:o + 4] != b'MDL9': continue
     p = o + 28; nv, ni = struct.unpack_from('<2I', d, p); p += 8 + nv * 36 + ni * 2 + (ni & 1) * 2
     np_ = struct.unpack_from('<I', d, p)[0]; p += 4; gone = 0
     for _ in range(np_):

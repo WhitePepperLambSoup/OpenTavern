@@ -14,6 +14,19 @@ From the first match on a real Switch (these changes have been run on the PC and
 - Effects that kill without an amount of damage (a stand-in unit that is removed, for example) no longer count as damage dealt.
 - Looks and sounds that start with an ability, such as Stimpack, are shown and heard.
 - A lasting healing effect is one model on its target, not a new one with every tick.
+- The two army values above a fight no longer overlap from ten thousand on.
+
+Computer players:
+
+- `src/brain.cpp`: a small network (220,000 numbers, plain C++) can play the shopping phase. It sees what a player sees and acts through the map's own functions. In 20 matches with real fights, four seats each, it came in at 2.75 on average and the written rules at 6.25; all 20 first places were its own.
+- The trained numbers are not in this repository: the file holds the names of the map's cards, some of which are names of people. Without `work/brain.net` the written rules play. The training programs need a shortened copy of the map's script and are left out as well.
+- A switch between the two on the keys page, when the file is there.
+
+Speed and loading (measured on the PC, the real console is still to be tested):
+
+- Models have up to seven coarser versions for small sizes on the screen (`tools/thin.py`, `tools/thin.cpp`), surfaces seen from behind are left out, and each kind of material has its own small shader. The graphics chip of the test PC needs 20 to 30 % less time in late fights.
+- The pack is compressed and lies in the order of loading: 452 MB instead of 675 MB, 214 MB of it read at the start instead of 373 MB. Packs of older versions are refused, make a new one with `tools/pack.py`.
+- On the Switch: the official 460.8 MHz mode for handheld play is asked for, and the picture gets simpler in eight steps when the graphics chip cannot keep up.
 
 ## 0.1.0 - 2026-12-17
 

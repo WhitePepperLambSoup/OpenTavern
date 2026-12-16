@@ -4,6 +4,7 @@ The number of kinds has to divide 8, or a name says how many seats it gets: "nam
 import sys, json, random, subprocess, os
 from concurrent.futures import ThreadPoolExecutor
 from arena import W, BASE, EXE, SRC
+MAIN = os.environ.get("TAVERN_WORK", W + "/work")
 
 
 def seats(seed, names):
@@ -16,7 +17,7 @@ def one(seed):
     at = seats(seed, list(KINDS))
     opt = ["ai.%d.%s" % (p, t) for p in at for t in KINDS[at[p]]]
     if any(t == "smart=0" for k in KINDS.values() for t in k): opt.append("ai.mapai=1")
-    q = subprocess.run([EXE, W + "/work", SRC, str(seed), "4200", *BASE, *opt, *EXTRA], capture_output=True)
+    q = subprocess.run([EXE, MAIN, SRC, str(seed), "4200", *BASE, *opt, *EXTRA], capture_output=True, creationflags=0x4000)
     return seed, {p: {"kind": k} for p, k in at.items()}, [l for l in q.stdout.decode("utf-8", "replace").split("\n") if l[:5] in ("place", "round", "choic", "match", "error")]
 
 
@@ -42,9 +43,9 @@ def table(file):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    KINDS = {a.split(":", 1)[0].split("*")[0]: a.split(":", 1)[1].split() for a in sys.argv[4:] if ":" in a and not a.startswith("weights")}        # learned=2 in a kind: it knows weights2
+    KINDS = {a.split(":", 1)[0].split("*")[0]: a.split(":", 1)[1].split() for a in sys.argv[4:] if ":" in a and not a.startswith(("weights", "net"))}        # learned=2 in a kind: it knows weights2
     SEATS = {a.split("*")[0]: int(a.split("*")[1].split(":")[0]) for a in sys.argv[4:] if "*" in a.split(":")[0]}
-    EXTRA = [a for a in sys.argv[4:] if a.startswith("weights")]
+    EXTRA = [a for a in sys.argv[4:] if a.startswith(("weights", "net"))]
     if "show=1" not in sys.argv:
         with ThreadPoolExecutor(8) as ex, open(sys.argv[3], "a", encoding="utf-8") as f:
             for r in ex.map(one, range(int(sys.argv[2]), int(sys.argv[2]) + int(sys.argv[1]))): f.write(json.dumps(r, ensure_ascii=False) + "\n"); f.flush()

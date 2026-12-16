@@ -10,7 +10,7 @@ head -c 300000000 /tmp/p > $A/tavern.pak
 KEEP=1 NAME=_x bash $R 10 > /tmp/o 2>&1; show "half a pack"
 head -c 1000 /dev/urandom > $A/tavern.pak
 KEEP=1 NAME=_x bash $R 10 > /tmp/o 2>&1; show "not a pack"
-sed 's/MDL8/MDL3/g' /tmp/p > $A/tavern.pak
+sed 's/MDL9/MDL3/' /tmp/p > $A/tavern.pak                          # the first line of models.tsv
 KEEP=1 NAME=_x bash $R 60 > /tmp/o 2>&1; show "pack of another version"
 mv /tmp/p $A/tavern.pak; rm $A/tavern.rules; head -c 20000000 /src/work/tavern.rules > $A/tavern.rules
 KEEP=1 NAME=_x bash $R 10 > /tmp/o 2>&1; show "half the rules"

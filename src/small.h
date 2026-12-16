@@ -2,10 +2,13 @@
 #pragma once
 #include "gl.h"
 
+double nowMs();
+
 struct Small {
     float scale = 1;                                            // of width and height; 1: straight to the window
     unsigned fbo = 0, rb[2] = {};
     int w = 0, h = 0;
+    double took = 0;                                            // ms spent on the way to the window, the wait for it included
     void target(int W, int H) { pBindFramebuffer(GL_FRAMEBUFFER, w ? fbo : 0); glViewport(0, 0, w ? w : W, w ? h : H); }
     struct Use {
         Small &s; int W, H;
@@ -27,10 +30,12 @@ struct Small {
         }
         ~Use() {
             if (!s.w) return;
+            const double t = nowMs();
             pBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo); pBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
             pBlitFramebuffer(0, 0, s.w, s.h, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_LINEAR);
             pBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, W, H);
+            s.took += nowMs() - t;
         }
     };
 };

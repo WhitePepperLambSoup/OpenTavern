@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <zlib.h>
 
 #define X(T, n) T p##n;
 GLF(X)
+GLMORE(X)
 #undef X
 #ifdef __SWITCH__
 #define X(T, n) T q##n;
@@ -22,40 +24,142 @@ bool glStart(GetProc gp, std::string &err) {
 #define X(T, n) if (!(p##n = (T)gp("gl" #n))) { err = "graphics driver lacks gl" #n; return false; }
     GLF(X)
 #undef X
+#define X(T, n) p##n = (T)gp("gl" #n);
+    GLMORE(X)
+#undef X
     return true;
 }
 
 // ---------------------------------------------------------------- pack
+double nowMs();
 bool Pak::open(const std::string &path) {
+    file = path;
     if (!(fp = fopen(path.c_str(), "rb"))) return false;
     setvbuf(fp, nullptr, _IONBF, 0);                            // entries are read whole: the small buffer in between only costs (1 KB a call on the Switch)
     uint8_t h[12];
-    if (fread(h, 1, 12, fp) != 12 || memcmp(h, "PAK1", 4)) return false;
+    if (fread(h, 1, 12, fp) != 12 || (memcmp(h, "PAK1", 4) && memcmp(h, "PAK2", 4))) return false;
+    const uint32_t two = h[3] == '2' ? 4 : 0;                      // the older kind knew no compression
     uint32_t n, hs;
     memcpy(&n, h + 4, 4); memcpy(&hs, h + 8, 4);
+    if (hs > 64u << 20) return false;
     std::vector<uint8_t> t(hs);
     if (fread(t.data(), 1, hs, fp) != hs) return false;
     size_t p = 0;
     for (uint32_t i = 0; i < n && p + 2 <= hs; i++) {
-        uint16_t l; uint32_t at, sz;
+        uint16_t l; uint32_t at, sz, full;
         memcpy(&l, &t[p], 2);
-        if (p + 10 + l > hs) return false;
+        if (p + 10 + two + l > hs) return false;
         std::string k((const char *)&t[p + 2], l);
-        memcpy(&at, &t[p + 2 + l], 4); memcpy(&sz, &t[p + 6 + l], 4);
-        p += 10 + l;
-        f[k] = {12ull + hs + at, sz};
+        memcpy(&at, &t[p + 2 + l], 4); memcpy(&sz, &t[p + 6 + l], 4); memcpy(&full, &t[p + 6 + two + l], 4);
+        p += 10 + two + l;
+        if (full > 256u << 20) return false;
+        f[k] = {12ull + hs + at, sz, full};
     }
     return true;
+}
+static std::vector<uint8_t> unpacked(const uint8_t *p, const Pak::Entry &e) {
+    if (e.size == e.full) return std::vector<uint8_t>(p, p + e.size);
+    std::vector<uint8_t> o(e.full);
+    uLongf n = e.full;
+    if (uncompress(o.data(), &n, p, e.size) != Z_OK || n != e.full) o.clear();
+    return o;
 }
 std::vector<uint8_t> Pak::get(const std::string &n) const {
     auto i = f.find(n);
     if (i == f.end()) return {};
-    std::vector<uint8_t> d(i->second.second);
-    fseek(fp, (long)i->second.first, SEEK_SET);
+    {
+        std::unique_lock<std::mutex> l(m);
+        auto c = coming.find(n);
+        if (c != coming.end()) {
+            if (!ready.count(n) && !playing && c->second < done + 64) {          // it will be there in a moment
+                double t = nowMs();
+                hungry++; cv.notify_all();
+                cv.wait(l, [&] { return over || ready.count(n) || !coming.count(n); });
+                hungry--;
+                late += nowMs() - t;
+            }
+            coming.erase(n);
+            auto r = ready.find(n);
+            if (r != ready.end()) {
+                auto d = std::move(r->second);
+                ready.erase(r);
+                held -= d.size();
+                cv.notify_all();
+                return d;
+            }
+            alone++;
+        }
+    }
+    const Entry &e = i->second;
+    std::vector<uint8_t> d(e.size);
+    fseek(fp, (long)e.at, SEEK_SET);
     if (fread(d.data(), 1, d.size(), fp) != d.size()) return {};
     got += d.size();
-    return d;
+    return e.size == e.full ? d : unpacked(d.data(), e);
 }
+void Pak::ahead(std::vector<std::string> names) {
+    stop();
+    list.clear();
+    for (auto &n : names) if (has(n)) list.push_back(n);
+    std::sort(list.begin(), list.end(), [this](const std::string &a, const std::string &b) { return f[a].at < f[b].at; });
+    coming.clear(); ready.clear(); order.clear(); held = done = 0; quit = over = false;
+    for (size_t i = 0; i < list.size(); i++) coming[list[i]] = i;
+    th.start([this] { run(); }, 2, 0x20000, true);
+    if (!th.joinable()) { over = true; coming.clear(); done = list.size(); }       // then each is read when it is needed
+}
+void Pak::run() {
+#ifdef __SWITCH__
+    svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2D);               // below everything else on this core
+#endif
+    FILE *q = fopen(file.c_str(), "rb");
+    if (q) setvbuf(q, nullptr, _IONBF, 0);
+    std::vector<uint8_t> b;
+    for (size_t i = 0, j; q && i < list.size(); i = j) {
+        {
+            std::unique_lock<std::mutex> l(m);
+            cv.wait(l, [this] { return quit || hungry || held < 96u << 20; });
+            if (quit) break;
+            while (i < list.size() && !coming.count(list[i])) done = ++i;
+            if (i == list.size()) break;
+        }
+        const uint64_t a = f[list[i]].at, most = playing ? 256u << 10 : 4u << 20;
+        uint64_t e = a + f[list[i]].size;
+        for (j = i + 1; j < list.size(); j++) { const Entry &k = f[list[j]]; if (k.at > e + 65536 || k.at + k.size > a + most) break; e = k.at + k.size; }
+        b.resize(e - a);
+        double t = nowMs();
+        fseek(q, (long)a, SEEK_SET);
+        const bool ok = fread(b.data(), 1, b.size(), q) == b.size();
+        card += nowMs() - t;
+        if (ok) got += b.size();
+        for (size_t k = i; k < j; k++) {
+            const std::string &n = list[k];
+            { std::lock_guard<std::mutex> l(m); if (quit) break; if (!coming.count(n)) { done = k + 1; continue; } }
+            t = nowMs();
+            std::vector<uint8_t> d;
+            if (ok) d = unpacked(&b[f[n].at - a], f[n]);
+            unpack += nowMs() - t;
+            std::lock_guard<std::mutex> l(m);
+            if (d.empty()) coming.erase(n);                        // whoever needs it reads it again
+            else if (coming.count(n)) { held += d.size(); ready[n] = std::move(d); order.push_back({k, n}); }
+            done = k + 1;
+            cv.notify_all();
+        }
+    }
+    if (q) fclose(q);
+    std::lock_guard<std::mutex> l(m);
+    over = true;
+    for (auto i = coming.begin(); i != coming.end(); ) if (ready.count(i->first)) ++i; else i = coming.erase(i);
+    done = list.size();
+    cv.notify_all();
+}
+bool Pak::next(std::string &n, int wait) {
+    std::unique_lock<std::mutex> l(m);
+    if (wait && order.empty() && !over) cv.wait_for(l, std::chrono::milliseconds(wait), [this] { return over || !order.empty(); });
+    while (!order.empty()) { n = order.front().second; order.pop_front(); if (ready.count(n)) return true; }
+    return false;
+}
+size_t Pak::passed() const { std::lock_guard<std::mutex> l(m); return order.empty() ? done : order.front().first; }
+void Pak::stop() { { std::lock_guard<std::mutex> l(m); quit = true; } cv.notify_all(); if (th.joinable()) th.join(); }
 // ---------------------------------------------------------------- small matrix helpers (column major)
 static void mul(const float *a, const float *b, float *o) {
     float r[16];
@@ -81,13 +185,10 @@ static bool invert(const float *m, float *o) {
 // ---------------------------------------------------------------- shaders
 // Light as the original describes it: an ambient colour, three lamps, exposure and a white point. Only the key lamp casts shadows.
 #define LIT R"(
-uniform vec3 lamp[8]; uniform vec4 tone; uniform sampler2DShadow shade; uniform int shadows;   // ambient; key, fill, back as direction and colour; key highlight
+uniform vec3 lamp[8]; uniform vec4 tone; uniform sampler2DShadow shade; uniform vec4 soft;   // ambient; key, fill, back as direction and colour; key highlight; soft: how far the four looks into the shadow picture are apart
 float sun(vec4 q) {
-    if (shadows == 0) return 1.0;
-    vec3 c = q.xyz; vec2 e = vec2(0.75 / 2048.0, 0.0);
-    if (c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0) return 1.0;
-    c.z -= 0.0012;
-    return (texture(shade, c + vec3(e.x, e.x, 0.0)) + texture(shade, c + vec3(-e.x, e.x, 0.0)) + texture(shade, c + vec3(e.x, -e.x, 0.0)) + texture(shade, c + vec3(-e.x, -e.x, 0.0))) * 0.25;
+    vec3 c = vec3(q.xy, q.z - 0.0012);
+    return (texture(shade, c + soft.xxz) + texture(shade, c + soft.yxz) + texture(shade, c + soft.xyz) + texture(shade, c + soft.yyz)) * 0.25;
 }
 vec3 lit(vec3 n, float s) { return lamp[0] + lamp[2] * max(dot(n, -lamp[1]), 0.0) * s + lamp[4] * max(dot(n, -lamp[3]), 0.0) + lamp[6] * max(dot(n, -lamp[5]), 0.0); }
 vec3 film(vec3 c) { c *= tone.x; return c * (1.0 + c / tone.y) / (1.0 + c); }
@@ -96,16 +197,16 @@ static const char *VS_U = R"(#version 330 core
 layout(location=0) in vec3 p; layout(location=1) in vec4 n; layout(location=2) in vec2 t; layout(location=3) in uvec4 b; layout(location=4) in vec4 w; layout(location=5) in vec4 g; layout(location=6) in vec2 t2;
 layout(std140) uniform Bones { vec4 m[768]; };
 uniform mat4 vp, svp; uniform vec4 at; uniform vec4 turn; uniform vec4 num[2];      // position + scale; cos, sin, height, -
+invariant gl_Position;
 out vec2 uv; out vec2 uw; out vec3 nn; out vec3 gg; out vec3 bb; out vec3 wp; out vec4 sp;
 vec3 spin(vec3 k) { return vec3(k.x * turn.x - k.y * turn.y, k.x * turn.y + k.y * turn.x, k.z); }
 void main() {
-    vec4 q = vec4(p, 1.0); vec3 s = vec3(0.0), k = vec3(0.0), h = vec3(0.0);
-    for (int i = 0; i < 4; i++) {
-        uint j = b[i] * 3u; vec4 x = m[j], y = m[j + 1u], z = m[j + 2u];
-        s += w[i] * vec3(dot(x, q), dot(y, q), dot(z, q)); k += w[i] * vec3(dot(x.xyz, n.xyz), dot(y.xyz, n.xyz), dot(z.xyz, n.xyz)); h += w[i] * vec3(dot(x.xyz, g.xyz), dot(y.xyz, g.xyz), dot(z.xyz, g.xyz));
-    }
-    wp = spin(s * at.w) + at.xyz + vec3(0.0, 0.0, turn.z);
-    nn = spin(k); gg = spin(h); bb = cross(nn, gg) * n.w;
+    vec4 q = vec4(p, 1.0); uvec4 j = b * 3u;
+    vec4 x = w.x * m[j.x] + w.y * m[j.y] + w.z * m[j.z] + w.w * m[j.w];
+    vec4 y = w.x * m[j.x + 1u] + w.y * m[j.y + 1u] + w.z * m[j.z + 1u] + w.w * m[j.w + 1u];
+    vec4 z = w.x * m[j.x + 2u] + w.y * m[j.y + 2u] + w.z * m[j.z + 2u] + w.w * m[j.w + 2u];
+    wp = spin(vec3(dot(x, q), dot(y, q), dot(z, q)) * at.w) + at.xyz + vec3(0.0, 0.0, turn.z);
+    nn = spin(vec3(dot(x.xyz, n.xyz), dot(y.xyz, n.xyz), dot(z.xyz, n.xyz))); gg = spin(vec3(dot(x.xyz, g.xyz), dot(y.xyz, g.xyz), dot(z.xyz, g.xyz))); bb = cross(nn, gg) * n.w;
     uv = t / 2048.0 * num[1].xy; uw = t2 / 2048.0 * num[1].xy; sp = svp * vec4(wp, 1.0); gl_Position = vp * vec4(wp, 1.0);
 })";
 static const char *FS_U = R"(#version 330 core
@@ -185,9 +286,6 @@ void main() {
     else if (kind.x == 5) o = vec4(mix(vec3(0.5), r, a), 0.0);
     else o = vec4(r * a, kind.x < 2 ? a : 0.0);
 })";
-static const char *FS_S = R"(#version 330 core
-in vec2 uv; in vec3 nn; in vec3 gg; in vec3 bb; in vec3 wp; in vec4 sp; uniform sampler2D tex, ta; uniform ivec3 kind;
-void main() { if (kind.x == 1 || (kind.y & 512) != 0) { float a = (kind.y & 64) != 0 ? (kind.z == 1 || kind.z == 2 ? texture(ta, uv).a : kind.z == 4 ? texture(ta, uv).g : kind.z == 5 ? texture(ta, uv).b : texture(ta, uv).r) : texture(tex, uv).a; if (a < 0.5) discard; } })";
 // The ground: floors mixed by their weights, only those in use are read; bumps and gloss on top. The same corners serve the cliffs, whose wall is laid over the floor.
 static const char *VS_T = R"(#version 330 core
 layout(location=0) in vec3 p; layout(location=1) in vec4 n; layout(location=2) in vec4 g; layout(location=3) in vec2 t; layout(location=4) in float z;
@@ -303,9 +401,12 @@ unsigned glProgram(const char *v, const char *f, std::string &err) {
 }
 
 // ---------------------------------------------------------------- loading
+// The programs made at the start, the ones that matter most at the end: "tavern ... kinds=1" lists what the surfaces in the pack ask for.
+static const uint32_t USUAL[] = {0x200079, 0x200051, 0x20001c, 0x200039, 0x20005a, 0x20001a, 0x200014, 0x200059, 0x200011, 0x20004a, 0x200019, 0x20000a, 0x1822, 0x1c61, 0x1879, 0x1922, 0x1a78, 0x1838, 0x1842, 0x2258, 0x1862, 0x1802, 0x2278, 0x3258, 0x2002, 0x1258, 0x1278, 0x38, 0x2018, 0x3278, 0x2038,
+    paint::NONE | 3, paint::NONE | 2, paint::NONE | 1, paint::NONE};
 unsigned Render::texture(const std::string &n, int *ow, int *oh) {
     auto i = tex.find(n);
-    if (i != tex.end()) { if (ow) *ow = i->second.w; if (oh) *oh = i->second.h; return i->second.id; }
+    if (i != tex.end()) { if (ow) *ow = i->second.w; if (oh) *oh = i->second.h; glBindTexture(GL_TEXTURE_2D, i->second.id); return i->second.id; }
     unsigned id = white;
     int fw = 0, fh = 0;
     auto d = pak->get(n);
@@ -334,18 +435,21 @@ unsigned Render::texture(const std::string &n, int *ow, int *oh) {
     if (oh) *oh = fh;
     return id;
 }
-int Render::model(const std::string &n) {
-    auto i = modelId.find(n);
-    if (i != modelId.end()) return i->second;
-    Model m;
+void Render::fill(int id, const std::string &n) {                  // makes a model that is only a name so far
+    Model &m = models[id];
+    if (m.here) return;
+    m.here = true;
     m.raw = pak->get(n);
-    if (m.raw.size() < 36 || memcmp(m.raw.data(), "MDL8", 4)) return modelId[n] = -1;
+    if (m.raw.size() < 36 || memcmp(m.raw.data(), "MDL9", 4)) { broken++; m.raw.clear(); return; }
     const uint8_t *p = m.raw.data() + 4;
     auto u32 = [&] { uint32_t v; memcpy(&v, p, 4); p += 4; return v; };
     memcpy(m.lo, p, 12); memcpy(m.hi, p + 12, 12); p += 24;
     uint32_t nv = u32(), ni = u32();
     pGenVertexArrays(1, &m.vao); pBindVertexArray(m.vao);
-    pGenBuffers(1, &m.vb); pBindBuffer(GL_ARRAY_BUFFER, m.vb); pBufferData(GL_ARRAY_BUFFER, nv * 36, p, GL_STATIC_DRAW); p += nv * 36;
+    const uint8_t *corners = p;
+    m.corners = (int)nv;
+    pGenBuffers(1, &m.vb); pBindBuffer(GL_ARRAY_BUFFER, m.vb); p += nv * 36;
+    const uint16_t *order = (const uint16_t *)p;
     pGenBuffers(1, &m.ib); pBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m.ib); pBufferData(GL_ELEMENT_ARRAY_BUFFER, ni * 2, p, GL_STATIC_DRAW); p += ni * 2 + (ni & 1) * 2;
     for (int a = 0; a < 7; a++) pEnableVertexAttribArray(a);
     pVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 36, (void *)0);
@@ -360,8 +464,11 @@ int Render::model(const std::string &n) {
         q.first = u32(); q.count = u32(); q.blend = u32(); q.bits = u32();
         memcpy(&q.share, p, 320); p += 320;
         for (int a = 0; a < 7; a++, p += 48) { q.t[a] = *p ? texture("t/" + std::string((const char *)p)) : white; if (a && *p) q.bits |= 4u << a; }
+        q.both = q.bits & 1024; q.bits &= ~1024u;
+        for (auto &o : m.parts) if (!q.blend && !o.blend && o.count == q.count && !memcmp(order + o.first, order + q.first, q.count * 2)) q.again = true;
         m.parts.push_back(q);
     }
+    for (uint32_t k = u32(); k--; ) { Level l; memcpy(&l.error, p, 4); p += 4; l.at.resize(m.parts.size() * 2); memcpy(l.at.data(), p, l.at.size() * 4); p += l.at.size() * 4; m.levels.push_back(std::move(l)); }
     for (uint32_t k = u32(); k--; ) { Bone b; memcpy(&b.parent, p, 4); memcpy(b.rest, p + 4, 40); memcpy(b.inv, p + 44, 48); p += 92; m.bones.push_back(b); }
     for (uint32_t k = u32(); k--; ) {
         Seq s;
@@ -380,7 +487,8 @@ int Render::model(const std::string &n) {
     auto keys = [&](int w) { Keys k; k.n = (int)u32(); k.t = (const float *)p; k.v = (const float *)(p + k.n * 4); p += k.n * 4 * (1 + w); return k; };
     auto skin = [&](Skin &s, bool cells = false) { s.blend = u32(); s.bits = u32(); memcpy(&s.bright, p, 72); p += 72; if (!cells) for (int i = 2; i < 16; i += 4) s.lay[i] = (float)((int)s.lay[i] & ~8); };
     auto pics = [&](Skin &s) { for (unsigned &t : s.t) { t = *p ? texture("t/" + std::string((const char *)p)) : white; p += 48; }
-        if (s.bits & 32) { memcpy(s.rim, p, 64); p += 64; s.tn = *p ? texture("t/" + std::string((const char *)p)) : white; p += 48; if (s.tn == white) s.bits &= ~32u; } };
+        if (s.bits & 32) { memcpy(s.rim, p, 64); p += 64; s.tn = *p ? texture("t/" + std::string((const char *)p)) : white; p += 48; if (s.tn == white) s.bits &= ~32u; }
+        kind(s); };
     for (uint32_t k = u32(); k--; ) {
         Dust d;
         d.bone = (int)u32(); d.flags = u32(); d.type = u32(); d.area = u32(); d.emit = u32(); d.most = u32();
@@ -403,10 +511,88 @@ int Render::model(const std::string &n) {
         for (size_t s = 0; s < m.seq.size(); s++) for (int w : {1, 1, 1, 3, 4, 4, 4}) r.k.push_back(keys(w));
         m.ribs.push_back(std::move(r));
     }
+    {                                                            // the corners, and behind them what each surface is made of
+        std::vector<char> slip(m.parts.size());
+        for (auto &s : m.slides) slip[s.part] |= (s.which >= 8 && s.which < 13) || s.which >= 32;
+        m.stuff = (nv * 36 + uboAlign - 1) / uboAlign * uboAlign;
+        std::vector<uint8_t> all(m.stuff + m.parts.size() * stuffStep());
+        memcpy(all.data(), corners, nv * 36);
+        for (size_t i = 0; i < m.parts.size(); i++) { kind(m, i, slip, corners, order); paint::Stuff s; stuff(m.parts[i], m.parts[i].lay, m.parts[i].share, s); memcpy(&all[m.stuff + i * stuffStep()], &s, sizeof s); }
+        pBindBuffer(GL_ARRAY_BUFFER, m.vb); pBufferData(GL_ARRAY_BUFFER, all.size(), all.data(), GL_STATIC_DRAW);
+    }
     auto end = m.place.find("beam end");
     if (end != m.place.end()) m.end = end->second;
-    models.push_back(std::move(m));
-    return modelId[n] = (int)models.size() - 1;
+}
+// What program a surface needs. slip: its pictures move by themselves.
+void Render::kind(const Model &m, size_t pi, const std::vector<char> &slip, const uint8_t *corners, const uint16_t *order) {
+    using namespace paint;
+    Part &p = const_cast<Model &>(m).parts[pi];
+    uint32_t k = p.blend == 1 ? SEE : p.blend ? ADD : 0, b = p.bits;
+    if (p.blend > 3 || (p.blend > 1 && b & 512)) k |= NONE;
+    if (b & 1) k |= PLAIN;
+    k |= b & (8 | 16 | 32 | 64 | 128 | 256 | 512);
+    if (slip[pi]) k |= SPLIT;
+    const bool used[5] = {true, (b & 32) != 0, (b & 64) != 0, (b & 256) != 0, (b & 128) != 0};
+    for (int i = 0; i < 5; i++) if (used[i]) {
+        const float *l = p.lay[i];
+        int h = (int)l[2];
+        if (h & 1 || memcmp(l + 4, p.lay[0] + 4, 20)) k |= SPLIT;
+        if (h & 12 || l[10] > .5f || (!i && h & 2) || (i & 1 && l[1] > 2.5f && l[1] < 3.5f)) k |= RARE;
+        if (!i && l[0] > 1.5f && !(k & (PLAIN | ADD))) k |= RARE;
+    }
+    bool one = true;
+    for (uint32_t i = p.first; i < p.first + p.count && one; i++) one = corners[order[i] * 36 + 24] == 255;
+    if (one) k |= ONE;
+    p.key = k & NONE ? (uint32_t)NONE : Shop::plain(k);
+    p.cast = p.blend > 1 || b & 1 ? -1 : (one ? 1 : 0) | (p.blend || b & 512 ? 2 : 0);
+    if (p.prog < 0) wanted[p.key]++;
+    if (ready) p.prog = shop.find(p.key);
+}
+void Render::kind(Skin &q) {
+    using namespace paint;
+    const uint32_t b = q.bits;
+    uint32_t k = DUST | (q.blend == 0 ? D_CUT : q.blend == 1 ? D_SEE : D_ADD) | (b & 1 ? D_PLAIN : 0) | (b & 2 ? D_MASK : 0) | (b & 8 ? D_MASK2 : 0) | (b & 16 ? D_GLOW : 0) | (b & 32 ? D_RARE : 0);
+    const bool used[4] = {true, (b & 2) != 0, (b & 8) != 0, (b & 16) != 0};
+    for (int i = 0; i < 4; i++) if (used[i] && (int)q.lay[i * 4 + 2] & 384) k |= D_RARE;
+    q.key = q.blend > 3 ? (uint32_t)NONE : k;
+    wanted[q.key]++;
+    if (ready) q.prog = shop.find(q.key);
+}
+// The numbers of one surface as its program wants them.
+void Render::stuff(const Part &p, const float lay[5][14], float share, paint::Stuff &o) const {
+    memset(&o, 0, sizeof o);
+    const uint32_t b = p.bits;
+    const bool used[5] = {true, (b & 32) != 0, (b & 64) != 0, (b & 256) != 0, (b & 128) != 0};
+    o.num[0] = std::max(4.f, p.num[0]); o.num[1] = b & 16 ? p.num[1] : 0; o.num[2] = (float)((int)p.num[2] & 255); o.num[3] = share * (p.blend > 1 && !(b & 1) ? .8f : 1);
+    for (int i = 0; i < 5; i++) {                                   // tiles and turn about the middle of the picture
+        const float *l = lay[i], co = l[8] ? cosf(l[8]) : 1, si = l[8] ? sinf(l[8]) : 0, half = l[8] ? .5f : 0;
+        const int h = (int)l[2];
+        const bool mask = i == 2 || i == 4, back = h & 2;
+        float t[4] = {co * l[4], -si * l[5], si * l[4], co * l[5]};
+        memcpy(o.tu[i], t, 16);
+        o.mo[i][0] = l[6] + half - half * (co - si); o.mo[i][1] = l[7] + half - half * (si + co); o.mo[i][2] = (float)(h & 1); o.mo[i][3] = !mask && l[0] > 1.5f;
+        o.pick[i][mask ? l[0] < .5f ? 0 : l[0] < 2.5f ? 3 : l[0] < 3.5f ? 0 : l[0] < 4.5f ? 1 : 2 : l[0] < 2.5f ? 3 : l[0] < 3.5f ? 0 : l[0] < 4.5f ? 1 : 2] = 1;
+        const bool fold = back && i;
+        o.amt[i][0] = fold ? -l[3] : l[3]; o.amt[i][1] = (fold ? l[3] : 0) + l[9]; o.amt[i][2] = h & 16 ? 1.f : 1e9f; o.amt[i][3] = p.big[i];
+        if (!used[i]) { o.amt[i][0] = o.amt[i][3] = 0; o.amt[i][1] = mask ? 1.f : 0.f; }
+        o.rim[i][0] = l[10] < .5f ? 1 : l[11]; o.rim[i][1] = l[10] < .5f ? 1 : l[10] > 1.5f ? l[13] : l[12]; o.rim[i][2] = l[10] < .5f ? 1 : l[10] > 1.5f ? l[12] : l[13];
+        for (int a = 0; a < 2; a++) { o.lim[i][a] = h & 4 << a ? .004f : -1e9f; o.lim[i][2 + a] = h & 4 << a ? .996f : 1e9f; }
+        o.odd[i][0] = back ? -1.f : 1.f; o.odd[i][1] = back ? 1.f : 0.f;
+    }
+    for (int g = 0; g < 2; g++) {
+        const int i = g ? 3 : 1;
+        const float w = lay[i][1];
+        float *h = o.how[g];
+        h[0] = 1;
+        if (!used[i]) continue;
+        if (w < 1.5f) { h[0] = 0; h[1] = w < .5f ? 1.f : 2.f; } else if (w < 3.5f) { h[2] = 1; o.odd[i][2] = w > 2.5f; } else h[3] = 1;
+    }
+    o.how[2][0] = b & 4 && lay[0][1] > 3.5f; o.how[2][1] = b & 2 ? 0.f : 1.f; o.how[2][2] = b & 2 ? 1.f : 0.f;
+    const int gloss = (int)p.num[3] & 15;
+    o.sp[gloss < 3 ? 3 : gloss == 3 ? 0 : gloss == 4 ? 1 : 2] = 1; o.sq[0] = gloss > 1; o.sq[1] = (float)((int)p.num[3] >> 4 & 1);
+    const float *l = p.lay[b & 64 ? 2 : 0];
+    const int ch = (int)l[0];
+    o.hole[0][!(b & 64) || ch == 1 || ch == 2 ? 3 : ch == 4 ? 1 : ch == 5 ? 2 : 0] = 1; o.hole[1][0] = l[4]; o.hole[1][1] = l[5];
 }
 unsigned Render::stack(const std::string &n) {                    // several pictures of one size as the layers of one texture
     auto d = pak->get(n);
@@ -530,24 +716,39 @@ bool Render::terrain(std::string &err) {
     }
     return true;
 }
+static std::vector<std::string> cells(const char *l) { std::vector<std::string> o(1); for (; *l; l++) if (*l == '\t') o.emplace_back(); else o.back() += *l; return o; }
+static void each(const std::string &s, const std::function<void(const char *)> &f) {
+    for (size_t i = 0; i < s.size(); ) {
+        size_t e = s.find('\n', i);
+        if (e == std::string::npos) e = s.size();
+        f(s.substr(i, e - i).c_str());
+        i = e + 1;
+    }
+}
 bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::function<void(float)> &progress) {
     crew.start();
     pak = &pk;
-    if (!(progU = glProgram(VS_U, FS_U, err)) || !(progS = glProgram(VS_U, FS_S, err)) || !(progT = glProgram(VS_T, FS_T, err)) || !(progC = glProgram(VS_T, FS_C, err)) || !(progW = glProgram(VS_W, FS_W, err)) || !(progL = glProgram(VS_W, FS_L, err)) || !(progB = glProgram(VS_B, FS_B, err)) || !(progP = glProgram(VS_B, FS_P, err))) return false;
-    pUniformBlockBinding(progU, pGetUniformBlockIndex(progU, "Bones"), 0);
-    pUniformBlockBinding(progS, pGetUniformBlockIndex(progS, "Bones"), 0);
     glGenTextures(1, &shadowTex);
     glBindTexture(GL_TEXTURE_2D, shadowTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 2048, 2048, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadowMade = shadowSize, shadowSize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    auto lamp = [] {                                              // what lies outside is lit
+        const float far_[4] = {1, 1, 1, 1};
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER); glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, far_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    };
+    lamp();
     pGenFramebuffers(1, &shadowFbo);
     pBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
     pFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
     glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
-    shadowOn = pCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    shadowOn = shadowCan = pCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     pBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glGenTextures(1, &noShade); glBindTexture(GL_TEXTURE_2D, noShade);       // for pictures without shadows
+    const uint32_t lit = 0xFFFFFFFF;
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &lit);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    lamp();
     glGenTextures(1, &white);
     glBindTexture(GL_TEXTURE_2D, white);
     uint32_t one = 0xFFFFFFFF;
@@ -566,17 +767,18 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     }
     pBindVertexArray(pVao); pGenBuffers(1, &lVb); pBindBuffer(GL_ARRAY_BUFFER, lVb);
     pEnableVertexAttribArray(3); pVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 4, (void *)0);
-    if (!terrain(err)) return false;
-    auto lines = [&](const char *file, const std::function<void(const char *)> &each) {
-        std::string s = pak->text(file);
-        for (size_t i = 0; i < s.size(); ) {
-            size_t e = s.find('\n', i);
-            if (e == std::string::npos) e = s.size();
-            each(s.substr(i, e - i).c_str());
-            if (progress) progress((float)e / s.size());
-            i = e + 1;
-        }
-    };
+    bool right = false;
+    std::vector<float> lasts;
+    each(pak->text("models.tsv"), [&](const char *l) {            // all models there are: how long each lasts when it is shown once, and its box
+        if (!right) { right = !strcmp(l, "MDL9"); return; }
+        char n[128];
+        float t;
+        Model m;
+        if (sscanf(l, "%127[^\t]\t%f\t%f\t%f\t%f\t%f\t%f\t%f", n, &t, m.lo, m.lo + 1, m.lo + 2, m.hi, m.hi + 1, m.hi + 2) != 8 || !pak->has(n)) return;
+        modelId[n] = (int)models.size(); modelName.push_back(n); lasts.push_back(t);
+        models.push_back(std::move(m));
+    });
+    auto lines = [&](const char *file, const std::function<void(const char *)> &f) { each(pak->text(file), f); };
     lines("units.tsv", [&](const char *l) {
         char n[96], m[128];
         float sc = 1, ht = 0, wide = .5f;
@@ -589,25 +791,14 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
         int k = model(file);
         if (k >= 0) { maker.looks[key] = (int)looks.size(); looks.push_back({k, sc, 0}); }
     };
-    auto cells = [](const char *l) { std::vector<std::string> o(1); for (; *l; l++) if (*l == '\t') o.emplace_back(); else o.back() += *l; return o; };
     lines("named.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 2) more(f[0], f[1], (float)atof(f[2].c_str())); });
     lines("deaths.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 4) more(f[3], f[3], (float)atof(f[4].c_str())); });
     lines("links.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 7) more(f[6] + "@" + f[7], f[6], (float)atof(f[7].c_str())); });
     lines("beams.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 3) more(f[2], f[2], (float)atof(f[3].c_str())); });
     lines("fx.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 6) { more(f[2] + "@" + f[5], f[2], (float)atof(f[5].c_str())); more(f[4] + "@" + f[6], f[4], (float)atof(f[6].c_str())); } });
     for (auto &l : looks) {                                       // how long each one lasts when it is shown once
-        const Model &m = models[l.model];
-        float len = 0;
-        for (const char *n : {"birth", "stand", "death"}) for (auto &s : m.seq) if (s.name == n) { len += s.len; break; }
-        maker.length.push_back(len ? len : m.seq.empty() ? 600 : m.seq[0].len);
+        maker.length.push_back(lasts[l.model]);
     }
-    lines("props.tsv", [&](const char *l) {
-        char m[128];
-        Prop p;
-        if (sscanf(l, "%127[^\t]\t%f\t%f\t%f\t%f\t%f\t%d", m, &p.x, &p.y, &p.z, &p.turn, &p.scale, &p.fixed) != 7 || (p.model = model(m)) < 0) return;
-        if (!p.fixed) p.z = height(p.x, p.y);
-        props.push_back(p);
-    });
     lines("lights.tsv", [&](const char *l) {
         std::string n(l, strcspn(l, "\t"));
         float v[31] = {};
@@ -620,8 +811,76 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
         float a[4] = {v[24], v[25] * v[25], v[26], v[27]}, b[4] = {v[24], v[25] * v[25], v[28], 0};
         memcpy(t.tone, a, 16); memcpy(t.ground, b, 16); memcpy(t.gloss, v + 29, 8);
     });
-    lay();
+    if (looks.empty()) return true;                                // an old pack: the caller says so
+    kinds.assign(std::begin(USUAL), std::end(USUAL));
+    kindsAll = kinds.size();
+    std::vector<std::string> all;
+    uint64_t last = 0;                                            // what the first picture needs ends with the decorations and the interface
+    for (auto &e : pk.f) if (e.first[0] != 'a' && e.first[0] != 'f' && e.first.find(".tsv") == std::string::npos) all.push_back(e.first);
+    each(pak->text("props.tsv"), [&](const char *l) { auto i = pk.f.find(std::string(l, strcspn(l, "\t"))); if (i != pk.f.end()) last = std::max(last, i->second.at); });
+    for (auto &n : all) { if (n[0] == 'i') last = std::max(last, pk.f[n].at); }
+    for (auto &n : all) first += pk.f[n].at <= last;
+    pk.ahead(all);
+    while (!later && !whole()) { if (!load(50, err)) return false; if (progress) progress(loaded()); }
     return true;
+}
+void Render::scenery() {
+    each(pak->text("props.tsv"), [&](const char *l) {
+        char m[128];
+        Prop p;
+        if (sscanf(l, "%127[^\t]\t%f\t%f\t%f\t%f\t%f\t%d", m, &p.x, &p.y, &p.z, &p.turn, &p.scale, &p.fixed) != 7 || (p.model = model(m)) < 0) return;
+        if (!p.fixed) p.z = height(p.x, p.y);
+        props.push_back(p);
+    });
+}
+void Render::arrive(const std::string &n) {
+    const double t = nowMs();
+    if (n[0] == 'm') { int k = model(n); if (k >= 0) fill(k, n); else pak->get(n); }
+    else if (n[0] == 't' || n[0] == 'i') texture(n);
+    else pak->get(n);                                             // nobody asked for it
+    sendMs += nowMs() - t;
+}
+bool Render::load(double ms, std::string &err) {
+    const double t0 = nowMs();
+    std::string n;
+    do {
+        const double t = nowMs();
+        struct Core { unsigned *p; const char *v, *f; };
+        const Core core[] = {{&progU, VS_U, FS_U}, {&progT, VS_T, FS_T}, {&progC, VS_T, FS_C}, {&progW, VS_W, FS_W}, {&progL, VS_W, FS_L}, {&progB, VS_B, FS_B}, {&progP, VS_B, FS_P}};
+        if (stage < 7) {
+            if (!(*core[stage].p = glProgram(core[stage].v, core[stage].f, err))) return false;
+            if (!stage++) pUniformBlockBinding(progU, pGetUniformBlockIndex(progU, "Bones"), 0);
+            coreMs += nowMs() - t;
+        }
+        else if (stage == 7) { if (!terrain(err)) return false; scenery(); sendMs += nowMs() - t; stage++; }
+        else if (pak->next(n)) arrive(n);
+        else if (!kinds.empty()) { uint32_t k = kinds.back(); kinds.pop_back(); if (k & paint::NONE) castProg[k & 3] = shop.cast(k & 1, k & 2); else if (k & paint::DUST) shop.dust(k); else shop.unit(k); }
+        else {
+            if (stage == 8 && pak->passed() >= first) {            // every model now gets its programs, and the ground its pictures
+                stage++; ready = true;
+                for (auto &p : props) if (!models[p.model].here) fill(p.model, modelName[p.model]);
+                for (auto &m : models) {
+                    for (auto &p : m.parts) p.prog = shop.find(p.key);
+                    for (auto &d : m.dust) d.skin.prog = shop.find(d.skin.key);
+                    for (auto &r : m.ribs) r.skin.prog = shop.find(r.skin.key);
+                    for (auto &s : m.splats) s.skin.prog = shop.find(s.skin.key);
+                }
+                lay();
+                return true;
+            }
+            if (!pak->left() && stage == 9) { stage++; return true; }
+            if (stage == 9 && pak->playing) return true;           // the next picture will see
+            pak->next(n, 5) ? arrive(n) : void();
+        }
+    } while (nowMs() - t0 < ms);
+    return true;
+}
+float Render::loaded() const { return stage > 8 ? 1 : (stage + (kindsAll - kinds.size()) * .5f + std::min(pak->passed(), first) * 30.f / std::max<size_t>(1, first)) / (9 + kindsAll * .5f + 30); }
+std::string Render::story() const {
+    char t[500];
+    snprintf(t, sizeof t, "%d models, %d not readable, %zu pictures; main programs %.0f ms, %zu others %.0f ms, %d failed%s%s; card %.0f ms for %.0f MB, unpacking %.0f ms, %.0f ms waited for it, handing over %.0f ms; %d models needed early, %.0f ms, %d entries read alone", (int)models.size(), broken, tex.size(), coreMs, shop.made.size() - 1, shop.ms, shop.failed, shop.failed ? ": " : "", shop.first.substr(0, 120).c_str(),
+        pak->card, pak->got / 1e6, pak->unpack, pak->late, sendMs, sudden, suddenMs, pak->alone);
+    return t;
 }
 void Render::patch(std::vector<float> &v, std::vector<Stain> &to, const Splat &s, float px, float py, float turn, float scale, const float *hue, uint32_t who) const {     // ground pictures follow the ground in half-unit steps
     float x0 = std::min(s.box[0], s.box[1]) * scale, x1 = std::max(s.box[0], s.box[1]) * scale, y0 = std::min(s.box[2], s.box[3]) * scale, y1 = std::max(s.box[2], s.box[3]) * scale;
@@ -749,7 +1008,7 @@ typedef float V4u __attribute__((vector_size(16), aligned(4)));
 typedef int I4 __attribute__((vector_size(16)));
 static inline V4 all(float f) { return V4{f, f, f, f}; }
 // out: what the graphics chip gets, 12 numbers for every bone; world: the bones in the model's own space, four rows of three each. Runs on two threads at once.
-void Render::pose(const Model &m, const Seq *s, float ms, float *out, std::vector<float> &world, float reach) const {
+void Render::pose(const Model &m, const Seq *s, float ms, float *out, std::vector<float> &world, float reach, float *grow) const {
     static thread_local std::vector<float> loc0;
     static thread_local std::vector<V4> big0;
     auto &loc = loc0; auto &big = big0;
@@ -784,6 +1043,7 @@ void Render::pose(const Model &m, const Seq *s, float ms, float *out, std::vecto
         const float *v = m.bones[i].inv;
         V4 k[4];
         for (int r = 0; r < 4; r++) k[r] = all(v[r * 3]) * o[0] + all(v[r * 3 + 1]) * o[1] + all(v[r * 3 + 2]) * o[2];
+        if (grow) for (int r = 0; r < 3; r++) { V4 q2 = k[r] * k[r]; *grow = std::max(*grow, q2[0] + q2[1] + q2[2]); }
         k[3] += o[3];
         V4 ab = __builtin_shuffle(k[0], k[1], I4{0, 4, 1, 5}), cd = __builtin_shuffle(k[2], k[3], I4{0, 4, 1, 5}), ef = __builtin_shuffle(k[0], k[1], I4{2, 6, 3, 7}), gh = __builtin_shuffle(k[2], k[3], I4{2, 6, 3, 7});
         V4u *e = (V4u *)(out + i * 12);                          // turned on its side: one row for each of x, y, z
@@ -839,10 +1099,10 @@ int Render::pick(float sx, float sy, float slack) const {
     }
     return best;
 }
-double nowMs();
 static float swing(float a, float b, float u) { float d = fmodf(b - a + 540, 360) - 180; return a + d * u; }
 void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &c, int w, int h2) {
     W = std::max(1, w); H = std::max(1, h2);
+    struct Sum { double &to, t; ~Sum() { to += nowMs() - t; } } sum{spent[7], nowMs()};
     const float R = 3.14159265f / 180;
     shown = is.units;
     for (auto &q : shown) if (const SUnit *o = was.unit(q.id)) {                // between the two newest steps
@@ -864,15 +1124,19 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
     pxPerUnit = t * H / 2 / c.dist;
     mul(proj, view, vp);
     invert(vp, ivp);
-    Small::Use low(small, W, H);
-    glClearColor(0, 0, 0, 1);
-    glDepthMask(GL_TRUE);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    drawn = triangles = 0;
-    if (!is.world) return;
+    drawn = triangles = cast = 0;
+    meter.start();
+    auto fresh_ = [&] {                                           // the first thing done to the window: waits until the chip and the screen have given it back
+        double t = nowMs();
+        glClearColor(0, 0, 0, 1);
+        glDepthMask(GL_TRUE);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        spent[4] += nowMs() - t;
+    };
+    if (!is.world) { Small::Use low(small, W, H); fresh_(); return; }
     glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
     // ---- units: gather, pose, upload all bones at once, then draw
-    struct Draw { const Model *m; float x, y, z, sc, co, si, h; int team; uint32_t rgb; size_t at; int seq; float ms; float hue[4]; };
+    struct Draw { const Model *m; float x, y, z, sc, co, si, h; int team; uint32_t rgb; size_t at; int seq; float ms; float hue[4]; float grow; size_t unit; int own, level, cast; };       // own: numbers of surfaces that change with the animation; level, cast: which of the coarser models, for the picture and for the shadow
     static std::vector<Draw> dr;
     static std::vector<uint8_t> bones;
     static std::vector<float> quad;
@@ -893,6 +1157,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
     frameNo++; specks = 0;
     for (auto &q : clouds) for (auto &l : q.second.s) specks += (int)l.size();
     float now = (float)((is.t - (int64_t)((1 - mixU) * (is.t - was.t))) % 100000000), dt = lastT < 0 || now < lastT ? 0 : std::min(.12f, (now - lastT) / 1000);
+    if (now < lastT - 5000) clouds.clear();                      // another match has begun: nothing of the last one is left
     lastT = now;
     const float plainHue[4] = {1, 1, 1, 1};
     // want: name of the animation, variant: which of several, key: whose particles these are (0 = none)
@@ -900,10 +1165,11 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         float reach = -1, tilt = 0;
         if (aim) { float dx = aim[0] - x, dy = aim[1] - y, dz = aim[2] - z, flat = hypotf(dx, dy); reach = hypotf(flat, dz) / std::max(.01f, scale); tilt = atan2f(dz, flat); face = atan2f(dy, dx) / R; }
         float sx, sy2;
-        const Model &m = models[mi];
+        Model &m = models[mi];
         float wide = std::max(m.hi[0] - m.lo[0], m.hi[1] - m.lo[1]) * scale * pxPerUnit + 20 + (aim ? reach * scale * pxPerUnit : 0);
         for (auto &s : m.splats) wide = std::max(wide, std::max(fabsf(s.box[1] - s.box[0]), fabsf(s.box[3] - s.box[2])) * scale * pxPerUnit);
         if (!project(x, y, z, sx, sy2) || sx < -wide || sx > W + wide || sy2 < -wide || sy2 > H + wide + m.hi[2] * scale * pxPerUnit) return -1;
+        if (!m.here) { double t = nowMs(); fill(mi, modelName[mi]); sudden++; suddenMs += nowMs() - t; }
         size_t at = 0;
         int seq = -1, same = -1;
         const Seq *q = nullptr;
@@ -946,7 +1212,9 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         Job &o = *jobs[fresh[i]];
         float *mat = (float *)&bones[o.at];
         auto &world = o.world;
-        pose(*o.m, o.q, o.ms, mat, world, o.reach);
+        o.grow = 0;
+        pose(*o.m, o.q, o.ms, mat, world, o.reach, &o.grow);
+        o.grow = sqrtf(o.grow);
         if (!o.aim) return;
         float c3 = cosf(o.tilt), s3 = sinf(o.tilt);                 // point it up or down
         for (size_t i = 0; i + 12 <= o.m->bones.size() * 12; i += 12) for (int r = 0; r < 4; r++) { float a = mat[i + 4 + r], b = mat[i + 8 + r]; mat[i + 4 + r] = a * c3 + b * s3; mat[i + 8 + r] = b * c3 - a * s3; }
@@ -966,7 +1234,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         const float *tc = ::team[team & 15];
         uint32_t who = rgb ? (uint32_t)rgb & 0xffffff : (uint32_t)(tc[0] * 255) << 16 | (uint32_t)(tc[1] * 255) << 8 | (uint32_t)(tc[2] * 255);
         if (!m.splats.empty() && key && key < 1ll << 50 && hue[3] > 0) decals.push_back({mi, x, y, a, scale, {hue[0], hue[1], hue[2], hue[3]}, who});
-        if (!m.parts.empty()) { dr.push_back({&m, x, y, z, scale, co, si, 0, team, rgb, at, seq, ms, {hue[0], hue[1], hue[2], hue[3]}}); }
+        if (!m.parts.empty()) { dr.push_back({&m, x, y, z, scale, co, si, 0, team, rgb, at, seq, ms, {hue[0], hue[1], hue[2], hue[3]}, aim ? 1e9f : (o.same >= 0 ? *jobs[o.same] : o).grow, 0, -1, 0, 0}); }
         if (key && !m.ribs.empty()) {
             Cloud &c2 = clouds[key];
             if (c2.model != mi) { c2 = Cloud(); c2.model = mi; }
@@ -1208,57 +1476,200 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         float m[16] = {r[0] / e, b[0] / e, d[0] / deep, 0, r[1] / e, b[1] / e, d[1] / deep, 0, r[2] / e, b[2] / e, d[2] / deep, 0, -mx / e, -my / e, -mz / deep, 1};
         memcpy(svp, m, sizeof m);
     }
+    const float reach4 = .75f / shadowSize, soft4[4] = {reach4, -reach4, 0, 0}, half[16] = {.5f, 0, 0, 0, 0, .5f, 0, 0, 0, 0, .5f, 0, .5f, .5f, .5f, 1};
+    float shadowAt[16];
+    mul(half, svp, shadowAt);
     auto daylight = [&](unsigned pr, const float *tone) {
-        const float s2 = shadowSize / 4096.f, half[16] = {s2, 0, 0, 0, 0, s2, 0, 0, 0, 0, .5f, 0, s2, s2, .5f, 1};     // a smaller shadow uses a corner of the picture
-        float m[16];
-        mul(half, svp, m);
-        pUniformMatrix4fv(where(pr, "svp"), 1, GL_FALSE, m);
+        pUniformMatrix4fv(where(pr, "svp"), 1, GL_FALSE, shadowAt);
         pUniform3fv(where(pr, "lamp"), 8, light.v);
         pUniform4fv(where(pr, "tone"), 1, tone);
         pUniform1i(where(pr, "shade"), 10);
-        pUniform1i(where(pr, "shadows"), shadowOn);
-        pActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D, shadowTex); pActiveTexture(GL_TEXTURE0);
+        pUniform4fv(where(pr, "soft"), 1, soft4);
+    };
+    // ---- what the chip is told about all things, handed over in one go
+    auto room = [&](size_t n) { size_t at = (bones.size() + uboAlign - 1) / uboAlign * uboAlign; bones.resize(at + n); return at; };
+    static std::vector<int> own;
+    size_t sky = 0;
+    auto slid = [&](const Draw &d, const Part &p, size_t pi, float lay[5][14], float &share) {       // lights up, fades or slides with the animation
+        memcpy(lay, p.lay, sizeof p.lay); share = p.share;
+        if (p.moves) for (auto &q : d.m->slides) if (q.part == (int)pi && q.seq == d.seq) {
+            if (q.which == 16) share = q.k.at(d.ms);
+            else if (q.which < 5) lay[q.which][3] = q.k.at(d.ms);
+            else if (q.which >= 8 && q.which < 13) { lay[q.which - 8][6] = q.k.at(d.ms, 2, 0); lay[q.which - 8][7] = q.k.at(d.ms, 2, 1); }
+            else if (q.which >= 24 && q.which < 29) lay[q.which - 24][9] = q.k.at(d.ms);
+            else if (q.which >= 32 && q.which < 37) lay[q.which - 32][8] = q.k.at(d.ms);
+            else if (q.which >= 40 && q.which < 45) { lay[q.which - 40][4] = q.k.at(d.ms, 2, 0); lay[q.which - 40][5] = q.k.at(d.ms, 2, 1); }
+        }
     };
     if (!dr.empty()) {
+        own.clear();
+        const float texel = 2 * std::min(60.f, c.dist * .62f) / shadowSize;
+        for (auto &d : dr) {
+            paint::Unit q{{d.x, d.y, d.z, d.sc}, {d.co, d.si, d.h, 0}, {team[d.team & 15][0], team[d.team & 15][1], team[d.team & 15][2], 1}, {d.hue[0], d.hue[1], d.hue[2], d.hue[3]}};
+            if (d.rgb) for (int k = 0; k < 3; k++) q.team[k] = (d.rgb >> (16 - k * 8) & 255) / 255.f;
+            memcpy(&bones[d.unit = room(sizeof q)], &q, sizeof q);
+            float far_ = std::max(1.f, (d.x - eye[0]) * f[0] + (d.y - eye[1]) * f[1] + (d.z - eye[2]) * f[2]), big = std::max(1e-6f, fabsf(d.sc) * d.grow), off = coarse * far_ / (pxPerUnit * c.dist * big);
+            for (auto &l : d.m->levels) { if (l.error <= off) d.level++; if (l.error <= std::max(off, 1.5f * texel / big)) d.cast++; }
+            for (size_t pi = 0; pi < d.m->parts.size(); pi++) if (d.m->parts[pi].moves) {
+                float lay[5][14], share;
+                paint::Stuff o;
+                slid(d, d.m->parts[pi], pi, lay, share);
+                stuff(d.m->parts[pi], lay, share, o);
+                if (d.own < 0) { d.own = (int)own.size(); own.resize(own.size() + d.m->parts.size(), -1); }
+                memcpy(&bones[own[d.own + pi] = (int)room(sizeof o)], &o, sizeof o);
+            }
+        }
+        paint::Frame q = {};
+        memcpy(q.vp, vp, 64); memcpy(q.svp, shadowAt, 64); memcpy(q.eye, eye, 12); memcpy(q.tone, light.tone, 16); memcpy(q.soft, soft4, 16);
+        for (int k = 0; k < 24; k++) q.lamp[k / 3][k % 3] = light.v[k];
+        memcpy(&bones[sky = room(sizeof q)], &q, sizeof q);
         bones.resize(bones.size() + 768 * 16);                    // the last model may read past its own bones
         pBindBuffer(GL_UNIFORM_BUFFER, ubo);
         pBufferData(GL_UNIFORM_BUFFER, bones.size(), bones.data(), GL_STREAM_DRAW);
     }
-    static std::vector<const Draw *> kind;                       // solid things in any order: all of one kind after each other
-    kind.clear();
-    for (auto &d : dr) kind.push_back(&d);
-    std::stable_sort(kind.begin(), kind.end(), [](const Draw *a, const Draw *b) { return a->m < b->m; });
-    const Draw *held = nullptr;
+    struct Item { uint64_t order; const Draw *d; int part; };
+    static std::vector<Item> items;
+    struct { int prog; const Model *m; size_t unit, at; const Model *stuff; int part, own; unsigned t[7]; int cull; const Draw *d; } now_;       // what the chip is set to
+    auto forget = [&] { now_ = {-2, nullptr, ~(size_t)0, ~(size_t)0, nullptr, -1, -1, {}, -1, nullptr}; };
+    auto pick_ = [&](int i, unsigned t) { if (now_.t[i] == t) return; now_.t[i] = t; pActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, t); };
+    auto body = [&](const Draw &d) {                             // its corners, bones and place
+        if (now_.m != d.m) { now_.m = d.m; pBindVertexArray(d.m->vao); }
+        if (now_.at != d.at) { now_.at = d.at; pBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, d.at, 768 * 16); }
+        if (now_.unit != d.unit) { now_.unit = d.unit; pBindBufferRange(GL_UNIFORM_BUFFER, 2, ubo, d.unit, sizeof(paint::Unit)); }
+    };
+    auto made = [&](const Draw &d, int pi, bool still) {          // what a surface is made of
+        const int o = still || d.own < 0 ? -1 : own[d.own + pi];
+        if (o >= 0 ? now_.own == o : now_.own < 0 && now_.stuff == d.m && now_.part == pi) return;
+        now_.own = o; now_.stuff = d.m; now_.part = pi;
+        if (o >= 0) pBindBufferRange(GL_UNIFORM_BUFFER, 3, ubo, o, sizeof(paint::Stuff));
+        else pBindBufferRange(GL_UNIFORM_BUFFER, 3, d.m->vb, d.m->stuff + pi * stuffStep(), sizeof(paint::Stuff));
+    };
+    auto corners = [&](const Draw &d, int pi, int level) {
+        const Part &p = d.m->parts[pi];
+        const uint32_t first = level ? d.m->levels[level - 1].at[pi * 2] : p.first, count = level ? d.m->levels[level - 1].at[pi * 2 + 1] : p.count;
+        if (count) glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, (void *)(size_t)(first * 2));
+        return (int)count / 3;
+    };
+    auto inOrder = [] { std::sort(items.begin(), items.end(), [](const Item &a, const Item &b) { return a.order < b.order; }); };
+    forget();
+    if (sky) pBindBufferRange(GL_UNIFORM_BUFFER, 1, ubo, sky, sizeof(paint::Frame));
+    pActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D, shadowOn ? shadowTex : noShade); pActiveTexture(GL_TEXTURE0);
     if (shadowOn) {
+        if (shadowMade != shadowSize) { pActiveTexture(GL_TEXTURE10); glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, shadowMade = shadowSize, shadowSize, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr); pActiveTexture(GL_TEXTURE0); }
         pBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
         glViewport(0, 0, shadowSize, shadowSize);
+        glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2, 4);
-        pUseProgram(progS);
-        pUniformMatrix4fv(where(progS, "vp"), 1, GL_FALSE, svp);
-        pUniform1i(where(progS, "tex"), 0); pUniform1i(where(progS, "ta"), 4);
-        int la = where(progS, "at"), lt = where(progS, "turn"), ln = where(progS, "num"), lk = where(progS, "kind");
-        for (size_t i = 0, n; i < kind.size(); i = n) {
-            const Model *m = kind[i]->m;
-            for (n = i + 1; n < kind.size() && kind[n]->m == m; n++) {}
-            pBindVertexArray(m->vao);
-            for (auto &p : m->parts) {
-                if (p.blend > 1 || (p.bits & 1)) continue;
-                const float *l = p.lay[p.bits & 64 ? 2 : 0];
-                float nu[8] = {0, 0, 0, 0, l[4], l[5], 0, 0};
-                pUniform4fv(ln, 2, nu); pUniform3i(lk, (int)p.blend, (int)p.bits, (int)l[0]);
-                if (p.blend || (p.bits & 512)) { pActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, p.t[4]); pActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, p.t[0]); }
-                for (size_t k = i; k < n; k++) {
-                    const Draw &d = *kind[k];
-                    if (d.hue[3] < .5f) continue;
-                    if (held != &d) { held = &d; pBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, d.at, 768 * 16); pUniform4f(la, d.x, d.y, d.z, d.sc); pUniform4f(lt, d.co, d.si, d.h, 0); }
-                    glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_SHORT, (void *)(size_t)(p.first * 2));
-                }
+        items.clear();
+        for (auto &d : dr) if (d.hue[3] >= .5f) for (size_t pi = 0; pi < d.m->parts.size(); pi++) if (d.m->parts[pi].cast >= 0)
+            items.push_back({(uint64_t)d.m->parts[pi].cast << 60 | (uint64_t)(d.m - models.data()) << 40 | (uint64_t)pi << 32 | (uint32_t)(&d - dr.data()), &d, (int)pi});
+        inOrder();
+        for (auto &q : items) {
+            const Part &p = q.d->m->parts[q.part];
+            const int g = castProg[p.cast];
+            if (g < 0) continue;
+            if (now_.prog != g) { now_.prog = g; pUseProgram(shop.made[g].id); pUniformMatrix4fv(shop.made[g].loc[paint::L_SUN], 1, GL_FALSE, svp); }
+            body(*q.d);
+            if (p.cast & 2) { made(*q.d, q.part, true); pick_(4, p.t[p.bits & 64 ? 4 : 0]); }
+            cast += corners(*q.d, q.part, q.d->cast);
+        }
+        pActiveTexture(GL_TEXTURE0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+    }
+    meter.done(Meter::SHADOW);
+    glFlush();                                                    // the chip has something to do while this thread waits for the window
+    double t4 = nowMs();
+    spent[5] += t4 - t1;
+    Small::Use low(small, W, H);
+    fresh_();
+    meter.done(Meter::GAP);
+    t1 = nowMs();
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
+    if (stencil < 0) {                                            // whether units can leave a mark where they are
+        int n = 0;
+        if (pGetFramebufferAttachmentParameteriv) { pGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &n); if (glGetError()) n = 0; }
+        stencil = n >= 8;
+    }
+    const bool early = stencil > 0 && !dr.empty();
+
+    // ---- units
+    auto when = [&](const Draw &d, const Part &p) { return p.blend > 1 ? 2 : p.blend == 1 || d.hue[3] < .99f ? 1 : 0; };      // a see-through unit is drawn with the see-through surfaces
+    bool told = false;                                            // the program for everything knows about this picture
+    auto paintAll = [&](const Draw &d, const Part &p, size_t pi) {      // a surface with the program that can do everything
+        if (now_.prog != 0) {
+            now_.prog = 0;
+            pUseProgram(progU);
+            if (!told) {
+                told = true;
+                pUniformMatrix4fv(where(progU, "vp"), 1, GL_FALSE, vp);
+                pUniform3f(where(progU, "eye"), eye[0], eye[1], eye[2]);
+                static const char *slot[7] = {"tex", "tn", "ts", "te", "ta", "tb", "tf"};
+                for (int i = 0; i < 7; i++) pUniform1i(where(progU, slot[i]), i);
+                daylight(progU, light.tone);
             }
         }
-        glDisable(GL_POLYGON_OFFSET_FILL);
-        small.target(W, H);
-    }
+        body(d);
+        if (now_.d != &d) {                                         // where it stands and its colours
+            now_.d = &d;
+            pUniform4f(where(progU, "at"), d.x, d.y, d.z, d.sc); pUniform4f(where(progU, "turn"), d.co, d.si, d.h, 0);
+            const float *k = team[d.team & 15];
+            float own[3] = {(d.rgb >> 16 & 255) / 255.f, (d.rgb >> 8 & 255) / 255.f, (d.rgb & 255) / 255.f};
+            if (d.rgb) k = own;
+            pUniform4f(where(progU, "team"), k[0], k[1], k[2], 1);
+            pUniform4fv(where(progU, "hue"), 1, d.hue);
+        }
+        float nu[8] = {p.num[0], p.num[1], p.share, 0, 1, 1, 0, 0}, lay[5][14];
+        slid(d, p, pi, lay, nu[2]);
+        float tu[20], mo[20], la5[20], ri[20];
+        for (int i = 0; i < 5; i++) {                           // tiles and turn about the middle of the picture
+            const float *l = lay[i], co = l[8] ? cosf(l[8]) : 1, si = l[8] ? sinf(l[8]) : 0, half = l[8] ? .5f : 0;
+            float t[4] = {co * l[4], -si * l[5], si * l[4], co * l[5]}, m2[4] = {l[6] + half - half * (co - si), l[7] + half - half * (si + co), l[2], l[9]}, y[4] = {l[0], l[1], l[3], p.big[i]};
+            memcpy(tu + i * 4, t, 16); memcpy(mo + i * 4, m2, 16); memcpy(la5 + i * 4, y, 16); memcpy(ri + i * 4, l + 10, 16);
+        }
+        pUniform4fv(where(progU, "turns"), 5, tu); pUniform4fv(where(progU, "move"), 5, mo); pUniform4fv(where(progU, "lay"), 5, la5); pUniform4fv(where(progU, "num"), 2, nu);
+        pUniform4fv(where(progU, "rim"), 5, ri);
+        pUniform3i(where(progU, "kind"), (int)p.blend, (int)p.bits, (int)p.num[2] | (int)p.num[3] << 8);
+        for (int i = 0; i < 7; i++) if (!i || (p.bits & 4u << i)) pick_(i, p.t[i]);
+    };
+    auto put = [&](const Draw &d, int pi) {
+        const Part &p = d.m->parts[pi];
+        const int cull = !p.both && !p.blend && d.hue[3] >= .99f && d.sc > 0;      // the far side of a shell of light shines through
+        if (cull != now_.cull) { now_.cull = cull; if (cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE); }
+        if (p.prog < 1) paintAll(d, p, pi);
+        else {
+            const paint::Program &g = shop.made[p.prog];
+            if (now_.prog != p.prog) { now_.prog = p.prog; pUseProgram(g.id); }
+            body(d); made(d, pi, false);
+            static const uint32_t needs[7] = {~0u, paint::NORMAL, paint::SPEC, paint::GLOW, paint::MASK, paint::MASK2, paint::GLOW2};
+            for (int i = 0; i < 7; i++) if (g.key & needs[i]) pick_(i, p.t[i]);
+        }
+        triangles += corners(d, pi, d.level);
+    };
+    auto solid = [&] {
+        forget();
+        if (early) { glEnable(GL_STENCIL_TEST); glStencilFunc(GL_ALWAYS, 1, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE); }
+        items.clear();
+        for (auto &d : dr) {
+            if (d.hue[3] < .99f) continue;
+            bool any = false;
+            for (size_t pi = 0; pi < d.m->parts.size(); pi++) {
+                auto &p = d.m->parts[pi];
+                if (p.blend) continue;
+                any = true;
+                items.push_back({(uint64_t)p.again << 63 | (uint64_t)((p.bits & 512) != 0) << 62 | (uint64_t)(p.prog + 1) << 52 | (uint64_t)(d.m - models.data()) << 36 | (uint64_t)pi << 28 | (uint32_t)(&d - dr.data()), &d, (int)pi});
+            }
+            drawn += any;
+        }
+        inOrder();
+        for (auto &q : items) put(*q.d, q.part);
+        glDisable(GL_CULL_FACE); pActiveTexture(GL_TEXTURE0);
+        if (early) glStencilFunc(GL_ALWAYS, 0, 255);              // the ground takes the mark away where it is in front
+        double t = nowMs();
+        spent[3] += t - t1; t1 = t;
+        meter.done(Meter::SOLID);
+    };
+    if (early) solid();
 
     // ---- ground
     auto inSight = [&](const Patch &q) {                             // a piece of 8 by 8 within the picture
@@ -1285,6 +1696,8 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         pUniform1f(where(pr, "time"), fmodf(now / 1000, 4400));
         daylight(pr, tone);
     };
+    float day[3];
+    for (int k = 0; k < 3; k++) day[k] = light.v[k] + light.v[6 + k] * .62f + light.v[12 + k] * .35f + light.v[18 + k] * .25f;
     auto hold = [&](unsigned pr, std::initializer_list<const char *> n, const unsigned *t) { int i = 0; for (const char *k : n) { pUniform1i(where(pr, k), i); pActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, t[i]); i++; } pActiveTexture(GL_TEXTURE0); };
     land_(progT, light.ground);
     pUniform1i(where(progT, "g"), 0); pUniform1i(where(progT, "b"), 1); pUniform1i(where(progT, "ma"), 8); pUniform1i(where(progT, "mb"), 9);
@@ -1322,21 +1735,58 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     };
     pActiveTexture(GL_TEXTURE0);
-    float day[3];
-    for (int k = 0; k < 3; k++) day[k] = light.v[k] + light.v[6 + k] * .62f + light.v[12 + k] * .35f + light.v[18 + k] * .25f;
-    int pk = where(progP, "kind"), pb = where(progP, "bright"), pl = where(progP, "lay"), pw = where(progP, "team"), pr = where(progP, "rim");
+    if (early) { glStencilFunc(GL_EQUAL, 0, 255); glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP); }
+    meter.done(Meter::GROUND);
+    static int phase = 0;
+    const float *film = nullptr;
+    int brush = -1;                                               // program for particles in use: 0 the one for everything
+    const Skin *worn = nullptr;
+    uint32_t worn2 = 0;
     auto soft = [&](const float *tone) {                          // ready to draw particles or ground pictures
-        pUseProgram(progP);
-        pUniformMatrix4fv(where(progP, "vp"), 1, GL_FALSE, vp);
-        pUniform1i(where(progP, "tex"), 0); pUniform1i(where(progP, "ta"), 1); pUniform1i(where(progP, "tb"), 2); pUniform1i(where(progP, "te"), 3); pUniform1i(where(progP, "tn"), 4);
-        pUniform3f(where(progP, "day"), day[0], day[1], day[2]); pUniform4fv(where(progP, "tone"), 1, tone);
+        film = tone; phase++; brush = -1; worn = nullptr;
         glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glDepthMask(GL_FALSE);
     };
     auto wear = [&](const Skin &q, uint32_t who) {
+        if (&q == worn && who == worn2) return;
+        worn = &q; worn2 = who;
         if (q.blend == 4) glBlendFunc(GL_ZERO, GL_SRC_COLOR); else if (q.blend == 5) glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-        pUniform3i(pk, (int)q.blend, (int)(q.bits & 255), 0); pUniform2f(pb, q.bright, q.gain); pUniform4fv(pl, 4, q.lay); pUniform3f(pw, (who >> 16 & 255) / 255.f, (who >> 8 & 255) / 255.f, (who & 255) / 255.f);
+        const float own[3] = {(who >> 16 & 255) / 255.f, (who >> 8 & 255) / 255.f, (who & 255) / 255.f};
+        if (q.prog > 0) {
+            using namespace paint;
+            Program &g = shop.made[q.prog];
+            if (brush != q.prog) { brush = q.prog; pUseProgram(g.id); }
+            if (g.phase != phase) { g.phase = phase; pUniformMatrix4fv(g.loc[L_VP], 1, GL_FALSE, vp); pUniform3fv(g.loc[L_DAY], 1, day); pUniform4fv(g.loc[L_TONE], 1, film); }
+            float pick[16] = {}, amt[16], lim[16], full[4];
+            for (int i = 0; i < 4; i++) {
+                const int h = (int)q.lay[i * 4 + 2], ch = h & 7;
+                const float l = q.lay[i * 4 + 3];
+                const bool mask = i == 1 || i == 2;
+                pick[i * 4 + (ch == 3 || (mask && (!ch || ch > 5)) ? 0 : ch < 3 ? 3 : ch == 4 ? 1 : 2)] = 1;
+                amt[i * 4] = h & 16 ? -l : l; amt[i * 4 + 1] = h & 16 ? l : 0; amt[i * 4 + 2] = h & 512 ? 1.f : 1e9f; amt[i * 4 + 3] = ch > 1;
+                for (int a = 0; a < 2; a++) { lim[i * 4 + a] = h & 128 << a ? .004f : -1e9f; lim[i * 4 + 2 + a] = h & 128 << a ? .996f : 1e9f; }
+                full[i] = h & 8 ? 1.f : 0.f;
+            }
+            if (!(q.bits & 16)) amt[12] = amt[13] = 0;
+            const int h3 = (int)q.lay[14], way = q.bits & 16 ? h3 >> 5 & 3 : 0;
+            pUniform4fv(g.loc[L_LAY], 4, q.lay); pUniform4fv(g.loc[L_FULL], 1, full); pUniform4fv(g.loc[L_PICK], 4, pick); pUniform4fv(g.loc[L_AMT], 4, amt);
+            pUniform4f(g.loc[L_HOW], q.bright, (int)q.lay[2] & 1024 ? 1.f : 0.f, q.gain, h3 & 1024 ? 1.f : 0.f);
+            pUniform2f(g.loc[L_WAY], way == 1 || way == 2 ? 0.f : 1.f, (float)(way == 3 ? 0 : way));
+            pUniform3fv(g.loc[L_TEAM], 1, own);
+            if (g.key & D_RARE) { pUniform4fv(g.loc[L_LIM], 4, lim); pUniform4fv(g.loc[L_RIM], 4, q.rim); pUniform1f(g.loc[L_BUMPS], q.bits & 32 ? 1.f : 0.f); pActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, q.tn ? q.tn : white); }
+            static const uint32_t needs[4] = {~0u, D_MASK, D_MASK2, D_GLOW};
+            for (int i = 3; i >= 0; i--) if (g.key & needs[i]) { pActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, q.t[i]); }
+            return;
+        }
+        if (brush != 0) {
+            brush = 0;
+            pUseProgram(progP);
+            pUniformMatrix4fv(where(progP, "vp"), 1, GL_FALSE, vp);
+            pUniform1i(where(progP, "tex"), 0); pUniform1i(where(progP, "ta"), 1); pUniform1i(where(progP, "tb"), 2); pUniform1i(where(progP, "te"), 3); pUniform1i(where(progP, "tn"), 4);
+            pUniform3f(where(progP, "day"), day[0], day[1], day[2]); pUniform4fv(where(progP, "tone"), 1, film);
+        }
+        pUniform3i(where(progP, "kind"), (int)q.blend, (int)(q.bits & 255), 0); pUniform2f(where(progP, "bright"), q.bright, q.gain); pUniform4fv(where(progP, "lay"), 4, q.lay); pUniform3fv(where(progP, "team"), 1, own);
         for (int i = 3; i >= 0; i--) if (!i || (i == 1 && q.bits & 2) || (i == 2 && q.bits & 8) || (i == 3 && q.bits & 16)) { pActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, q.t[i]); }
-        if (q.bits & 32) { pUniform4fv(pr, 4, q.rim); pActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, q.tn); }
+        if (q.bits & 32) { pUniform4fv(where(progP, "rim"), 4, q.rim); pActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, q.tn); }
         pActiveTexture(GL_TEXTURE0);
     };
     if (decals.size() != laid.size() || (!decals.empty() && memcmp(decals.data(), laid.data(), decals.size() * sizeof(Decal)))) {       // marks of the script: built again only when something changed
@@ -1354,6 +1804,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
             pBindVertexArray(l == &stains ? sVao : dVao);
             for (auto &q : *l) { wear(q.skin, q.who); glDrawArrays(GL_TRIANGLES, q.first, q.count); }
         }
+        pActiveTexture(GL_TEXTURE0);
         glDisable(GL_POLYGON_OFFSET_FILL);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     }
@@ -1374,97 +1825,44 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
     glDepthFunc(GL_LEQUAL);
     quads(true);
 
-    double t2 = nowMs();
-    spent[2] += t2 - t1;
+    if (early) glDisable(GL_STENCIL_TEST);
+    meter.done(Meter::MARKS);
+    { double t = nowMs(); spent[2] += t - t1; t1 = t; }
     if (!dr.empty()) {
-        pUseProgram(progU);
-        pUniformMatrix4fv(where(progU, "vp"), 1, GL_FALSE, vp);
-        pUniform3f(where(progU, "eye"), eye[0], eye[1], eye[2]);
-        static const char *slot[7] = {"tex", "tn", "ts", "te", "ta", "tb", "tf"};
-        for (int i = 0; i < 7; i++) pUniform1i(where(progU, slot[i]), i);
-        daylight(progU, light.tone);
-        int la = where(progU, "at"), lt = where(progU, "turn"), lc = where(progU, "team"), ln = where(progU, "num"), lk = where(progU, "kind"), lh = where(progU, "hue"), l1 = where(progU, "turns"), l2 = where(progU, "move"), l3 = where(progU, "lay"), l4 = where(progU, "rim");
-        auto unit = [&](const Draw &d) {                            // where it stands, its bones and colours
-            pBindBufferRange(GL_UNIFORM_BUFFER, 0, ubo, d.at, 768 * 16);
-            pUniform4f(la, d.x, d.y, d.z, d.sc); pUniform4f(lt, d.co, d.si, d.h, 0);
-            const float *k = team[d.team & 15];
-            float own[3] = {(d.rgb >> 16 & 255) / 255.f, (d.rgb >> 8 & 255) / 255.f, (d.rgb & 255) / 255.f};
-            if (d.rgb) k = own;
-            pUniform4f(lc, k[0], k[1], k[2], 1);
-            pUniform4fv(lh, 1, d.hue);
-        };
-        auto paint = [&](const Draw &d, const Part &p, size_t pi, bool pictures) {      // what one part is made of
-            float nu[8] = {p.num[0], p.num[1], p.share, 0, 1, 1, 0, 0}, lay[5][14];
-            memcpy(lay, p.lay, sizeof lay);
-            if (p.moves) for (auto &q : d.m->slides) if (q.part == (int)pi && q.seq == d.seq) {      // lights up, fades or slides with the animation
-                if (q.which == 16) nu[2] = q.k.at(d.ms);
-                else if (q.which < 5) lay[q.which][3] = q.k.at(d.ms);
-                else if (q.which >= 8 && q.which < 13) { lay[q.which - 8][6] = q.k.at(d.ms, 2, 0); lay[q.which - 8][7] = q.k.at(d.ms, 2, 1); }
-                else if (q.which >= 24 && q.which < 29) lay[q.which - 24][9] = q.k.at(d.ms);
-                else if (q.which >= 32 && q.which < 37) lay[q.which - 32][8] = q.k.at(d.ms);
-                else if (q.which >= 40 && q.which < 45) { lay[q.which - 40][4] = q.k.at(d.ms, 2, 0); lay[q.which - 40][5] = q.k.at(d.ms, 2, 1); }
-            }
-            float tu[20], mo[20], la5[20], ri[20];
-            for (int i = 0; i < 5; i++) {                           // tiles and turn about the middle of the picture
-                const float *l = lay[i], co = l[8] ? cosf(l[8]) : 1, si = l[8] ? sinf(l[8]) : 0, half = l[8] ? .5f : 0;
-                float t[4] = {co * l[4], -si * l[5], si * l[4], co * l[5]}, m2[4] = {l[6] + half - half * (co - si), l[7] + half - half * (si + co), l[2], l[9]}, y[4] = {l[0], l[1], l[3], p.big[i]};
-                memcpy(tu + i * 4, t, 16); memcpy(mo + i * 4, m2, 16); memcpy(la5 + i * 4, y, 16); memcpy(ri + i * 4, l + 10, 16);
-            }
-            pUniform4fv(l1, 5, tu); pUniform4fv(l2, 5, mo); pUniform4fv(l3, 5, la5); pUniform4fv(ln, 2, nu);
-            if (!pictures) return;
-            pUniform4fv(l4, 5, ri);
-            pUniform3i(lk, (int)p.blend, (int)p.bits, (int)p.num[2] | (int)p.num[3] << 8);
-            for (int i = 6; i >= 0; i--) if (!i || (p.bits & 4u << i)) { pActiveTexture(GL_TEXTURE0 + i); glBindTexture(GL_TEXTURE_2D, p.t[i]); }
-            pActiveTexture(GL_TEXTURE0);
-        };
-        auto when = [&](const Draw &d, const Part &p) { return p.blend > 1 ? 2 : p.blend == 1 || d.hue[3] < .99f ? 1 : 0; };      // a see-through unit is drawn with the see-through surfaces
-        held = nullptr;
-        for (size_t i = 0, n; i < kind.size(); i = n) {           // solid surfaces
-            const Model *m = kind[i]->m;
-            for (n = i + 1; n < kind.size() && kind[n]->m == m; n++) {}
-            pBindVertexArray(m->vao);
-            for (size_t k = i; k < n; k++) if (kind[k]->hue[3] >= .99f) for (auto &p : m->parts) if (!p.blend) { drawn++; break; }
-            for (size_t pi = 0; pi < m->parts.size(); pi++) {
-                auto &p = m->parts[pi];
-                if (p.blend) continue;
-                bool first = true;
-                for (size_t k = i; k < n; k++) {
-                    const Draw &d = *kind[k];
-                    if (when(d, p)) continue;
-                    if (first || p.moves) paint(d, p, pi, first);
-                    first = false;
-                    if (held != &d) { held = &d; unit(d); }
-                    glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_SHORT, (void *)(size_t)(p.first * 2));
-                    triangles += p.count / 3;
-                }
-            }
-        }
+        if (!early) solid();
         for (int pass = 1; pass < 3; pass++) {                     // see-through ones, glowing ones on top: these in their order
-            if (pass == 1) { flood(); pUseProgram(progU); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
+            if (pass == 1) { flood(); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); }
             else { glBlendFunc(GL_ONE, GL_ONE); glDepthMask(GL_FALSE); }
-            int way = 0;                                           // how the last one was mixed in
+            forget();
+            bool free_ = pass == 2;                                // light that is only added may come in any order
+            items.clear();
             for (auto &d : dr) {
                 if (d.hue[3] < .01f) continue;
-                bool any = false;
                 for (size_t pi = 0; pi < d.m->parts.size(); pi++) {
                     auto &p = d.m->parts[pi];
                     if (when(d, p) != pass) continue;
-                    if (!any) { any = true; pBindVertexArray(d.m->vao); unit(d); }
-                    int w2 = p.blend == 4 || p.blend == 5 ? p.blend : 0;
-                    if (pass == 2 && w2 != way) { way = w2; if (way == 4) glBlendFunc(GL_ZERO, GL_SRC_COLOR); else if (way == 5) glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); else glBlendFunc(GL_ONE, GL_ONE); }
-                    paint(d, p, pi, true);
-                    glDrawElements(GL_TRIANGLES, p.count, GL_UNSIGNED_SHORT, (void *)(size_t)(p.first * 2));
-                    triangles += p.count / 3;
+                    free_ = free_ && p.blend < 4;
+                    items.push_back({(uint64_t)(p.prog + 1) << 52 | (uint64_t)(d.m - models.data()) << 36 | (uint64_t)pi << 28 | (uint32_t)(&d - dr.data()), &d, (int)pi});
                 }
             }
+            if (free_) inOrder();
+            int way = 0;                                           // how the last one was mixed in
+            for (auto &q : items) {
+                auto &p = q.d->m->parts[q.part];
+                int w2 = p.blend == 4 || p.blend == 5 ? p.blend : 0;
+                if (pass == 2 && w2 != way) { way = w2; if (way == 4) glBlendFunc(GL_ZERO, GL_SRC_COLOR); else if (way == 5) glBlendFunc(GL_DST_COLOR, GL_SRC_COLOR); else glBlendFunc(GL_ONE, GL_ONE); }
+                put(*q.d, q.part);
+            }
+            glDisable(GL_CULL_FACE); pActiveTexture(GL_TEXTURE0);
         }
         glDepthMask(GL_TRUE); glDisable(GL_BLEND);
     }
+    meter.done(Meter::SEE);
     // ---- particles: drawn back to front
     {
         double t3 = nowMs();
         crew.wait();
-        spent[1] += nowMs() - t3; spent[3] += t3 - t2;
+        spent[1] += nowMs() - t3; spent[3] += t3 - t1; t1 = nowMs();
         if (!lots.empty()) {
             std::stable_sort(lots.begin(), lots.end(), [](const Lot &a, const Lot &b) { return a.far_ > b.far_; });
             soft(light.tone);
@@ -1475,9 +1873,12 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
             pBindBuffer(GL_ARRAY_BUFFER, lVb);
             pBufferData(GL_ARRAY_BUFFER, lows.size() * 4, lows.data(), GL_STREAM_DRAW);
             for (auto &l : lots) { wear(*l.skin, l.who); glDrawArrays(GL_TRIANGLES, l.first, l.count); }
+            pActiveTexture(GL_TEXTURE0);
             glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             glDepthMask(GL_TRUE); glDisable(GL_BLEND);
         }
+        meter.done(Meter::DUST);
+        spent[6] += nowMs() - t1;
     }
     pUseProgram(progB);
     pBindVertexArray(bVao);

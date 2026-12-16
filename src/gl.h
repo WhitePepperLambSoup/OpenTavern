@@ -26,8 +26,13 @@ using GetProc = void *(*)(const char *);
 #define X(T, n) extern T p##n;
 GLF(X)
 #undef X
+// Not needed to play, may be missing.
+#define GLMORE(X) X(PFNGLGENQUERIESPROC, GenQueries) X(PFNGLQUERYCOUNTERPROC, QueryCounter) X(PFNGLGETQUERYOBJECTUIVPROC, GetQueryObjectuiv) X(PFNGLGETQUERYOBJECTUI64VPROC, GetQueryObjectui64v) X(PFNGLBEGINQUERYPROC, BeginQuery) X(PFNGLENDQUERYPROC, EndQuery) X(PFNGLGETFRAMEBUFFERATTACHMENTPARAMETERIVPROC, GetFramebufferAttachmentParameteriv)
+#define X(T, n) extern T p##n;
+GLMORE(X)
+#undef X
 #ifdef __SWITCH__
-#define GLBASE(X) X(PFNGLBINDTEXTUREPROC, BindTexture) X(PFNGLBLENDFUNCPROC, BlendFunc) X(PFNGLCLEARPROC, Clear) X(PFNGLCLEARCOLORPROC, ClearColor) X(PFNGLDEPTHFUNCPROC, DepthFunc) X(PFNGLDEPTHMASKPROC, DepthMask) X(PFNGLDISABLEPROC, Disable) X(PFNGLDRAWARRAYSPROC, DrawArrays) X(PFNGLDRAWBUFFERPROC, DrawBuffer) X(PFNGLDRAWELEMENTSPROC, DrawElements) X(PFNGLENABLEPROC, Enable) X(PFNGLGENTEXTURESPROC, GenTextures) X(PFNGLGETERRORPROC, GetError) X(PFNGLGETINTEGERVPROC, GetIntegerv) X(PFNGLGETSTRINGPROC, GetString) X(PFNGLPIXELSTOREIPROC, PixelStorei) X(PFNGLPOLYGONOFFSETPROC, PolygonOffset) X(PFNGLREADBUFFERPROC, ReadBuffer) X(PFNGLTEXIMAGE2DPROC, TexImage2D) X(PFNGLTEXPARAMETERIPROC, TexParameteri) X(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D) X(PFNGLVIEWPORTPROC, Viewport)
+#define GLBASE(X) X(PFNGLBINDTEXTUREPROC, BindTexture) X(PFNGLBLENDFUNCPROC, BlendFunc) X(PFNGLCLEARPROC, Clear) X(PFNGLCLEARCOLORPROC, ClearColor) X(PFNGLDEPTHFUNCPROC, DepthFunc) X(PFNGLDEPTHMASKPROC, DepthMask) X(PFNGLDISABLEPROC, Disable) X(PFNGLDRAWARRAYSPROC, DrawArrays) X(PFNGLDRAWBUFFERPROC, DrawBuffer) X(PFNGLDRAWELEMENTSPROC, DrawElements) X(PFNGLENABLEPROC, Enable) X(PFNGLGENTEXTURESPROC, GenTextures) X(PFNGLGETERRORPROC, GetError) X(PFNGLGETINTEGERVPROC, GetIntegerv) X(PFNGLGETSTRINGPROC, GetString) X(PFNGLPIXELSTOREIPROC, PixelStorei) X(PFNGLPOLYGONOFFSETPROC, PolygonOffset) X(PFNGLREADBUFFERPROC, ReadBuffer) X(PFNGLTEXIMAGE2DPROC, TexImage2D) X(PFNGLTEXPARAMETERIPROC, TexParameteri) X(PFNGLTEXSUBIMAGE2DPROC, TexSubImage2D) X(PFNGLVIEWPORTPROC, Viewport) X(PFNGLFLUSHPROC, Flush) X(PFNGLFINISHPROC, Finish) X(PFNGLSTENCILFUNCPROC, StencilFunc) X(PFNGLSTENCILOPPROC, StencilOp) X(PFNGLTEXPARAMETERFVPROC, TexParameterfv)
 #define X(T, n) extern T q##n;
 GLBASE(X)
 #undef X
@@ -53,6 +58,11 @@ GLBASE(X)
 #define glTexParameteri qTexParameteri
 #define glTexSubImage2D qTexSubImage2D
 #define glViewport qViewport
+#define glFlush qFlush
+#define glFinish qFinish
+#define glStencilFunc qStencilFunc
+#define glStencilOp qStencilOp
+#define glTexParameterfv qTexParameterfv
 #endif
 bool glStart(GetProc gp, std::string &err);
 unsigned glProgram(const char *v, const char *f, std::string &err);

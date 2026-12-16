@@ -29,7 +29,7 @@ OpenTavern 是一个从零写起的运行程序，兼容《星际争霸 II》游
 还不行，或者不够好：
 
 - 上面那些战斗里约有 15% 胜方不同。大量单位挤在一起时的移动和选目标只是近似，有些技能和效果做了简化或还没有做。
-- Switch 上的速度：前期约 55 帧，后期大战只有 8 到 12 帧，正在改进。
+- Switch 上的速度（0.1.0 版）：前期约 55 帧，后期大战只有 8 到 12 帧。之后已经减轻了绘图负担，但还没有在真机上测过。
 - 没有联机，只能一个人和电脑玩。
 - 画面和原版不完全一样：光照、粒子和部分特效做了简化。
 - 只支持简体中文文本。地图版本和开发时所用的不同时，可能需要修改才能运行。
@@ -127,6 +127,7 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/battle*.cpp` | 单位、移动、武器、技能、效果 |
 | `src/scene.*`、`src/render.*`、`src/ui.*`、`src/sound.*` | 画面、界面、声音 |
 | `src/game.*`、`src/main_pc.cpp`、`src/main_nx.cpp`、`src/heap_nx.cpp` | 主程序，以及 PC 和 Switch 的入口 |
+| `src/brain.cpp` | 用小型神经网络操作的电脑玩家；读取 `work/brain.net`，该文件不在仓库里 |
 | `src/tavern_ai.txt`、`src/weights.tsv` | 自带的电脑玩家，以及它和自己对战学到的数值 |
 | `src/test_run.cpp`、`src/arena.cpp`、`src/test_compile.cpp`、`src/ask.cpp` | 不带画面的测试程序 |
 | `tools/` | 读取你自己的游戏、地图和录像，生成数据包，练习对局 |

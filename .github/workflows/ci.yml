@@ -18,8 +18,8 @@ jobs:
       - name: Build
         run: |
           mkdir -p work
-          printf '%s\n' galaxy host host_data battle battle_fx | xargs -P 4 -I{} g++ -std=c++17 -O2 -w -c src/{}.cpp -o work/{}.o
-          all="work/galaxy.o work/host.o work/host_data.o work/battle.o work/battle_fx.o"
+          printf '%s\n' galaxy host host_data battle battle_fx brain | xargs -P 4 -I{} g++ -std=c++17 -O2 -w -c src/{}.cpp -o work/{}.o
+          all="work/galaxy.o work/host.o work/host_data.o work/battle.o work/battle_fx.o work/brain.o"
           g++ -std=c++17 -O2 -w -o work/test_compile src/test_compile.cpp work/galaxy.o
           for f in test_run arena ask; do g++ -std=c++17 -O2 -w -pthread -o work/$f src/$f.cpp $all; done
           g++ -std=c++17 -O2 -w -pthread -o work/demo demo/demo.cpp $all

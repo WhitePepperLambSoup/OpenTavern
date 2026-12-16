@@ -29,7 +29,7 @@ Works:
 Does not work, or not well:
 
 - In about 15 % of those battles the other side wins. Movement and targeting in crowds are only approximated, and some abilities and effects are simplified or missing.
-- Speed on the Switch: about 55 frames per second early in a match, 8 to 12 in late fights. Being worked on.
+- Speed on the Switch with version 0.1.0: about 55 frames per second early in a match, 8 to 12 in late fights. The drawing has been made cheaper since; not measured on the console yet.
 - No multiplayer. One person plays against the computer.
 - The picture is not the original's: lighting, particles and some effects are simplified.
 - Only the Simplified Chinese version of the texts is supported. Other versions of the map than the one it was developed with may need changes.
@@ -127,6 +127,7 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/battle*.cpp` | units, movement, weapons, abilities, effects |
 | `src/scene.*`, `src/render.*`, `src/ui.*`, `src/sound.*` | picture, interface, sound |
 | `src/game.*`, `src/main_pc.cpp`, `src/main_nx.cpp`, `src/heap_nx.cpp` | the program, its PC and Switch front ends |
+| `src/brain.cpp` | a small network as computer player; reads `work/brain.net`, which is not included |
 | `src/tavern_ai.txt`, `src/weights.tsv` | own computer player, and what it learned in matches against itself |
 | `src/test_run.cpp`, `src/arena.cpp`, `src/test_compile.cpp`, `src/ask.cpp` | programs without pictures, for tests |
 | `tools/` | reading your own install, map and replays; making the pack; practice matches |
