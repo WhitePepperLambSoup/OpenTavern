@@ -392,7 +392,7 @@ def main():
         if not a: bad["no actor"] += 1; nobody.append(u); continue
         mod = D.val("actor", a, "Model", "##unitName##").replace("##unitName##", u).replace("##id##", a)
         m = load(mod, u)
-        if m: table.append("%s\t%s\t%.4f\t%s" % (u, m[0], m[1], D.val("unit", u, "Height", "0")))
+        if m: table.append("%s\t%s\t%.4f\t%s\t%s" % (u, m[0], m[1], D.val("unit", u, "Height", "0"), D.val("model", mod, "RadiusLoose") or D.val("model", mod, "SelectionRadius") or ".5"))
         if a in missile.values(): continue
         snd, voice, body = pack_fx.deaths(D, u, a)
         b = load(body, u, True) if body and body != mod else None
@@ -407,13 +407,13 @@ def main():
         a, b = load(lm, "", True) if lm else None, load(im, "", True) if im else None
         ls, is_ = (s if s in D.e["sound"] else "" for s in (ls, is_))
         for s in (ls, is_): want[s] = max(want[s], 8)
-        fx.append("\t".join([e, ls or "-", a[0] if a else "-", is_ or "-", b[0] if b else "-"]))
+        fx.append("\t".join([e, ls or "-", a[0] if a else "-", is_ or "-", b[0] if b else "-", "%.4f" % (a[1] if a else 1), "%.4f" % (b[1] if b else 1)]))
     files["fx.tsv"] = "\n".join(fx).encode()
     rows = []
-    for kind, what, event, where, who, snd, mod in pack_fx.links(D, net, {v: k for k, v in actor.items()}):
+    for kind, what, event, where, who, snd, mod, sized in pack_fx.links(D, net, {v: k for k, v in actor.items()}):
         if snd: want[snd] = max(want[snd], 8)
         m = load(mod, who, True) if mod else None
-        if snd or m: rows.append("\t".join([kind, what, event, where, who or "-", snd or "-", m[0] if m else "-", "%.4f" % (m[1] if m else 1)]))
+        if snd or m: rows.append("\t".join([kind, what, event, where, who or "-", snd or "-", m[0] if m else "-", "%.4f" % (m[1] if m else 1), *map(str, sized)]))
     files["links.tsv"] = "\n".join(rows).encode()
     rows = []
     for e, style, mod in pack_fx.beams(D, net["effect"]):

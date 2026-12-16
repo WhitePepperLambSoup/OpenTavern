@@ -291,15 +291,15 @@ int Host::makeUnit(const std::string &type, int owner, int32_t x, int32_t y, int
     if (onMade) onMade(id);
     return id;
 }
-void Host::killUnit(int n, int killer, bool remove) {
+void Host::killUnit(int n, int killer, bool remove, int how) {
     if (n <= 0 || n >= (int)units.size() || !units[n].alive) return;
     units[n].alive = false;
-    units[n].removed = remove;
+    units[n].removed = remove || how == 1;
     units[n].goneAt = now;
     units[n].prop[0] = 0;
     if (onGone) onGone(n, remove ? -1 : killer);
     Ctx x;
-    x.unit = n; x.unit2 = killer; x.player = units[n].owner;
+    x.unit = n; x.unit2 = killer; x.player = units[n].owner; x.death = true; x.how = how;
     fire(remove ? E_REMOVED : E_DIED, x, [&](const Reg &r) { return !r.unit || r.unit == n; });
 }
 bool Host::inside(int r, int32_t x, int32_t y) const {
@@ -490,7 +490,7 @@ void Host::bindAll() {
     vm.bind("GameAttributeGameValue", [this, option](gx::VM &, gx::Thread &, const int32_t *a) -> int32_t { return option(S(0)); });
     vm.bind("GameAttributePlayerValue", [this, option](gx::VM &, gx::Thread &, const int32_t *a) -> int32_t { return option(S(0)); });
     N(GameIsTestMap) return options.count("testmap") && options.at("testmap") == "1"; E  N(GameGetMissionTime) return fx(now / 1000.0); E
-    N(GameOver) log.push_back("game over for player " + std::to_string(a[0]) + ", result " + std::to_string(a[1])); E
+    N(GameOver) if (a[0] == human) ended = 1 + a[1]; log.push_back("game over for player " + std::to_string(a[0]) + ", result " + std::to_string(a[1])); E
     N(InitialDateTimeGet) return 1; E  N(DateTimeToInt) return 1797379200; E
 
     // ---- triggers and time

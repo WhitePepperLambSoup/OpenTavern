@@ -23,7 +23,8 @@ Works:
 - The map's own script runs unchanged: tavern, cards, upgrades, rounds, opponents, ranking, unlocks kept in a local save.
 - Whole matches against seven computer players. An own computer player can replace the map's shopping routine (optional, see below).
 - Battles, with the weapons, abilities, behaviours and effects the map uses. Replayed with the same units, 534 battles recorded in the original game end with the same winner in about 85 % of cases. The comparison tool is not in this repository, because it contains passages of the map's script.
-- One full match has been played on a real Switch.
+- One full match has been played on a real Switch, with version 0.1.0. The changes since then are listed in the [changelog](CHANGELOG.md).
+- After a match: a ranking, and another match without leaving the program.
 
 Does not work, or not well:
 

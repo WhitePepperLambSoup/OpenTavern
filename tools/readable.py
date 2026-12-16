@@ -1,4 +1,4 @@
-"""Writes the map's script with readable names and line breaks to work\map_read.galaxy (names are UTF-8 spelled as hex digits)."""
+r"""Writes the map's script with readable names and line breaks to work\map_read.galaxy (names are UTF-8 spelled as hex digits)."""
 import os, re
 W = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TOK = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/|[A-Za-z_][A-Za-z0-9_]*|\d[\w.]*|\s+|.', re.S)

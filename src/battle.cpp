@@ -115,6 +115,7 @@ bool Battle::order(int u, const Ord &o, int queue) {
         if (c == "CAbilAttack" || c == "CAbilMove" || c == "CAbilStop") for (auto &z : s.def->abils) if (adef(z).cls == c) { same = true; break; }
         if (!same) { missing["order refused, not on the unit: " + o.abil + " " + s.def->id]++; return false; }
     }
+    if (!ask.empty() && o.abil == ask) missing["asked for " + o.abil + " " + s.def->id + (s.abilOff.count(o.abil) ? " off by script" : s.m.abilOff.count(o.abil) ? " off by behaviour" : s.m.classOff.count(c) ? " class off" : s.m.has("DisableAbils") ? " abilities disabled" : "")]++;
     if (s.abilOff.count(o.abil) || s.m.abilOff.count(o.abil) || (s.m.classOff.count(c) && !s.m.abilOn.count(o.abil)) || (s.m.has("DisableAbils") && c != "CAbilMove" && c != "CAbilAttack" && c != "CAbilStop")) return false;
     Ctx x;
     x.unit = u; x.player = h.units[u].owner;
@@ -186,6 +187,7 @@ bool Battle::cast(int u, const Ord &o) {
     n.target = o.kind == 2 ? o.unit : o.kind == 0 ? u : 0;
     n.t = {fl(o.x), fl(o.y)};
     if (n.target) place(n.t, n.target);
+    if (onAbil) onAbil(o.abil, "Cast", n);
     if (a.cls == "CAbilBehavior") {
         auto &l = names("abil", o.abil, "BehaviorArray");
         if (l.empty()) return false;
@@ -203,6 +205,7 @@ bool Battle::cast(int u, const Ord &o) {
         std::string eff = l.empty() ? a.id : l[std::min<size_t>(std::max(0, o.cmd), l.size() - 1)];
         pay(u, a);
         run(eff, n);
+        if (onAbil && there(u) && st(u).channels > 0) onAbil(o.abil, "Channel", n);
     }
     if (u >= (int)h.units.size()) return true;
     casts++;
@@ -306,6 +309,7 @@ void Battle::augment(int u, int v) {                               // what is ad
         if (!all(a->valid, n) || !valid(a->effect, n)) continue;
         pay(u, *a);
         casts++;
+        if (onAbil) onAbil(a->id, "Cast", n);
         run(a->effect, n);
         return;
     }
@@ -668,11 +672,12 @@ void Battle::stepUnit(int u, double dt) {
         if (!s.castAt) {
             if (!mayUse(u, b)) { next(); return; }
             s.castAt = t() + b.prep;
-            if (!b.prepEffect.empty()) {
+            if (onAbil || !b.prepEffect.empty()) {
                 Node n;
                 n.caster = n.source = u; n.player = x.owner; n.target = v; n.t = p; n.abil = b.sid;
                 place(n.c, u); n.s = n.c;
-                run(b.prepEffect, n);
+                if (onAbil) onAbil(o.abil, "Prep", n);
+                if (!b.prepEffect.empty()) run(b.prepEffect, n);
                 if (!there(u) || us[u].q.empty()) return;
             }
         }
@@ -992,6 +997,6 @@ Battle::Battle(Host &host) : h(host), grid(GW * GH) {
     N(EventUnitDamageSourceUnit) return h.cur ? h.cur->c.unit2 : 0; E
     N(EventUnitDamageSourcePlayer) return h.cur ? h.cur->c.dmgPlayer : -1; E
     N(EventUnitDamageEffect) return h.cur ? h.cur->c.effect : 0; E
-    N(EventUnitDamageDeathCheck) return h.cur && h.cur->c.death; E
+    N(EventUnitDamageDeathCheck) return h.cur && h.cur->c.death && h.cur->c.how == a[0]; E
     N(EventUnitOrder) return h.cur ? h.cur->c.order : 0; E
 }

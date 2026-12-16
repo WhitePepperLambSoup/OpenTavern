@@ -25,6 +25,8 @@ public:
     bool autoCamera = false;                                    // press the map's own "camera moves by itself" button once it is there
     void stepNow(int ms);                                       // without a thread: for unattended checks
     void stop();
+    std::atomic<bool> renewing{false};                          // another match is asked for and being made ready
+    std::atomic<int> match{0};                                  // how many there were before
     void post(std::function<void(Host &)> f) { std::lock_guard<std::mutex> l(m); todo.push_back(std::move(f)); }
     bool scenes(SceneP &was, SceneP &is) { std::lock_guard<std::mutex> l(m); was = a; is = b; return (bool)b; }
 
@@ -33,6 +35,9 @@ private:
     std::mutex m;
     std::vector<std::function<void(Host &)>> todo;
     SceneP a, b;
+    std::string from, scripts;
+    bool steer = false;
+    void again();
     void commands();
     void camera();
     void publish();
@@ -62,15 +67,18 @@ public:
     float px = 640, py = 360;                                   // pointer
     bool showPointer = false, cursor = false;
     float wide = 1280, high = 720;
+    bool leave = false;                                         // the player wants to quit
     explicit Front(Game &game) : g(game) {}
     bool init(const std::string &pakFile, GetProc gp, std::string &err, const std::function<void(float)> &progress);
     void frame(const Input &in, int W, int H, float dt);       // reacts to the input and draws
     void draw(const Scene &was, const Scene &is, float u, int W, int H);
-    void press(float x, float y, bool second);                  // a finished click or tap; second: the right button
+    void press(float x, float y, bool second, bool finger = false);                  // a finished click or tap; second: the right button
     int units() const { return r.drawn; }
 
 private:
-    int wasPad = 0, hold = 0, hovered = 0;
+    int wasPad = 0, hold = 0, hovered = 0, match = 0, sure = 0, downHit = 0;
+    bool sawEnd = false;
+    double renewAt = 0;
     double holdAt = 0;
     void jump(int dir);                                         // pointer to the next thing in that direction
     void padKeys(int pad, double ms);

@@ -2,13 +2,14 @@
 // so a busy script never holds up the screen.
 #pragma once
 #include "battle.h"
+#include <atomic>
 
 struct SUnit {
     int id = 0, look = -1, team = 0, owner = 0;
     float x = 0, y = 0, h = 0, face = 0, scale = 1, radius = .5f, age = 0;    // age: ms since the animation began
     char anim = 's';                                                            // s stand, w walk, a attack, d death
     float life = 0, lifeMax = 0, shield = 0, shieldMax = 0, energy = 0, energyMax = 0;
-    bool selected = false, air = false, flash = false, noDraw = false;
+    bool selected = false, air = false, flash = false, noDraw = false, safe = false;      // safe: cannot be hurt
     float alpha = 1, tint[3] = {1, 1, 1};
     uint32_t rgb = 0;                                                           // team colour as a colour, 0 = by player
     std::string act;                                                            // an animation the script asked for
@@ -25,6 +26,7 @@ struct SUi {
     std::string image, hover, text, style, tip;
     std::vector<std::string> items;                                             // of a list
     int chosen = 0;
+    float zoom = 1;                                                             // how much larger than the map has it
 };
 struct STag { std::string text; float x, y, h; int unit; uint32_t color; };
 struct Scene {
@@ -35,6 +37,7 @@ struct Scene {
     float bound[4] = {};
     int camSeq = 0, human = 1;
     uint64_t frames = 0;
+    int ended = 0, life[9] = {}, place[9] = {};       // the match: how it went for the player; by player, what is left of their life and where they came in
     std::string light = "UmojaEx3";
     std::vector<SUnit> units;                         // by id
     std::vector<SMissile> missiles;
@@ -47,13 +50,17 @@ struct Scene {
 using SceneP = std::shared_ptr<const Scene>;
 
 struct SceneMaker {
+    std::atomic<bool> enlarge{false};                 // the screen is small: larger buttons
+    void widen(Scene &s) const;
+    void forget() { sparks.clear(); held.clear(); cache.clear(); auras.clear(); }       // before another match
     std::unordered_map<std::string, int> looks;       // unit type, "a:"actor, "m:"model or file name -> appearance, filled by the renderer
     std::vector<float> length;                        // of each appearance as an effect, ms
     std::unordered_map<int32_t, int> cache;
     int missileIds = 1 << 24;
     // what effects, behaviours and deaths look and sound like; read from the pack
+    std::vector<float> wide, base;                    // of unit appearances: radius of the selection ring, size of the model
     struct Fx { std::string launchSound, hitSound; int launch = -1, hit = -1; };
-    struct Link { char at; std::string only, sound; int look; };
+    struct Link { char at; std::string only, sound; int look; float size = 1, fit = 0; int inherit = 0; char spot = 0; bool once = false, hold = false; };      // hold: stays while the effect goes on. fit: times the width of who wears it
     struct Beam { char style; int look; };
     std::unordered_map<std::string, std::vector<Beam>> beams;                   // by effect
     std::unordered_map<int64_t, SThing> held;                                   // beams that last as long as their effect
@@ -62,12 +69,13 @@ struct SceneMaker {
     std::unordered_map<std::string, std::vector<Link>> links;                   // "B:name:On"
     std::unordered_map<std::string, Death> deaths;
     std::unordered_map<int32_t, const std::vector<Link> *> auras;               // behaviour -> models worn while it lasts
-    struct Spark { SThing t; int64_t t0; float len; };
+    struct Spark { SThing t; int64_t t0; float len; bool hold = false; };
     std::vector<Spark> sparks;
     int64_t ids = 1ll << 40;
     void load(const std::function<std::string(const char *)> &text);
     void listen(Host &h);                             // hook into the rules
-    void spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team);
+    void spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team, float scale = 1, char spot = 0);
+    float size(Host &h, const Link &k, int unit);
     void speak(Host &h, int unit);                    // what a unit says when it is selected
     std::shared_ptr<Scene> make(Host &h);
 };

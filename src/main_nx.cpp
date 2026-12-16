@@ -114,6 +114,7 @@ static void watch(Game *g) {
         svcSleepThread(500000000);
         if (phase == 2) { if (++going == 16) { say("did not stop in time"); svcExitProcess(); } continue; }
         if (phase != 1) continue;
+        if (g->renewing) { still[0] = still[1] = 0; continue; }
         uint32_t b = beat; int64_t n = *(volatile decltype(g->h.now) *)&g->h.now;
         still[0] = b == wasBeat ? still[0] + 1 : 0; still[1] = n == wasNow ? still[1] + 1 : 0;
         wasBeat = b; wasNow = n;
@@ -387,6 +388,7 @@ int main(int argc, char **argv) {
         if (hidGetTouchScreenStates(&t, 1)) for (int i = 0; i < t.count && i < 4; i++) in.touch.push_back({(int)t.touches[i].finger_id, t.touches[i].x * W / 1280.f, t.touches[i].y * H / 720.f});
         if (argc > 1 && n - t0 > 20000) fault(argv[1], g, f);
         f.frame(in, W, H, dt);
+        if (f.leave) break;
         double took = nowMs() - n;
         eglSwapBuffers(dpy, surf);
         double whole = nowMs() - n;

@@ -98,6 +98,7 @@ int main(int argc, char **argv) {
         else if (k == "small") small = (float)atof(v.c_str());     // what lighter() does on a slow Switch
         else if (k == "bank") g.h.bankDir = v;
         else if (k == "autocam") g.autoCamera = v == "1";
+        else if (k == "all") g.h.allComputers = v == "1";           // the computer plays for the player as well
         else if (k == "speed") g.speed = (float)atof(v.c_str());
         else if (k == "shot") shots.push_back({atoi(v.c_str()), v.substr(v.find(':') + 1)});
         else g.h.options[k] = v;
@@ -134,6 +135,7 @@ int main(int argc, char **argv) {
         int last = 0;
         for (auto &s : shots) last = std::max(last, s.sec);
         double worst = 0;
+        int made = 0;
         std::vector<int16_t> heard;
         for (int sec = 0; sec <= last; sec++) {
             bool soon = false;                                // particles need the moments before a picture as well
@@ -161,6 +163,13 @@ int main(int argc, char **argv) {
                 if (what == "click") g.h.click(id);
                 else if (what == "select") g.h.selectUnit(id);
                 else if (what == "say") g.h.chat(arg);
+                else if (what == "make") {                        // @60:make:Marine,1,-2,0[,behaviour] next to the middle of the view
+                    char type[64] = "", plus[64] = ""; int owner = 1;
+                    sscanf(arg, "%63[^,],%d,%f,%f,%63s", type, &owner, &x, &y, plus);
+                    made = g.h.makeUnit(type, owner, (int)((b->cx + x) * 4096), (int)((b->cy + y) * 4096), 270 * 4096);
+                    if (*plus) g.h.battle->addBehavior(made, g.h.vm.str(plus), 1, nullptr, 0);
+                }
+                else if (what == "cast") { Ord o; o.abil = arg; printf("cast %s: %d\n", arg, (int)g.h.battle->order(made, o, 0)); }      // the unit made last
                 else if (what == "key") { g.h.key(id, true); g.h.key(id, false); }
                 else if (what == "pad") { Input q; f.px = f.px ? f.px : 1; q.pad = id; f.frame(q, W, H, .016f); Sleep(2); q.pad = 0; f.frame(q, W, H, .016f); printf("pad %d at %d s: pointer %.0f,%.0f\n", id, sec, f.px, f.py); act = true; }
                 else if (what == "hover") { f.px = x; f.py = y; f.showPointer = hover = true; }
@@ -177,6 +186,13 @@ int main(int argc, char **argv) {
                 worst = std::max(worst, nowMs() - n);
                 if (s.sec % 2) for (auto &u : b->units) { std::string t = g.h.vm.cstr(g.h.units[u.id].type); if (fabsf(u.x - f.cam.x) < 18 && fabsf(u.y - f.cam.y) < 12) printf("   unit %d %s owner %d at %.1f,%.1f,%.1f look %d anim %c life %.0f/%.0f\n", u.id, t.c_str(), u.owner, u.x, u.y, u.h, u.look, u.anim, u.life, u.lifeMax); }
                 for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "parts")) for (auto &u : b->ui) printf("   part #%d type %d dialog %d unit %d at %.0f,%.0f size %.0fx%.0f alpha %.2f style %s color %08X image %s (type %d) text {%s} tip {%s}\n", u.control, u.type, u.owner, u.unit, u.x, u.y, u.w, u.h, u.alpha, u.style.c_str(), u.color, u.image.c_str(), u.imageType, u.text.c_str(), u.tip.c_str());
+                for (int i = 3; i < argc; i++) if (!strcmp(argv[i], "things")) for (auto &t : b->things) {      // models that are not units, with the first name each is known by
+                    std::string what;
+                    for (auto &l : g.maker.looks) if (l.second == t.look && (what.empty() || l.first.size() < what.size())) what = l.first;
+                    float lo[3] = {}, hi[3] = {};
+                    if (t.look >= 0) f.r.box(t.look, lo, hi);
+                    printf("   thing %s on unit %d %s at %.1f,%.1f,%.1f scale %.2f width %.1f age %.0f %s%s\n", what.c_str(), t.unit, t.unit > 0 && t.unit < (int)g.h.units.size() ? g.h.vm.cstr(g.h.units[t.unit].type).c_str() : "", t.x, t.y, t.h, t.scale, (hi[0] - lo[0]) * t.scale, t.age, t.beam ? "beam " : "", t.act.c_str());
+                }
                 int buttons = 0;
                 for (auto &u : b->ui) buttons += u.type == 3;
                 printf("shot %s at %d s: camera %.1f,%.1f,%.1f, %d units, %d triangles, %d particles, %zu interface parts, %d buttons, %.1f ms, gl error %d, frames %llx, %s\n", s.file.c_str(), sec, f.cam.x, f.cam.y, f.cam.dist, f.r.drawn, f.r.triangles, f.r.specks, b->ui.size(), buttons, nowMs() - n, (int)glGetError(), (unsigned long long)b->frames, bmp(s.file.c_str()) ? "saved" : "NOT SAVED");
@@ -267,7 +283,7 @@ int main(int argc, char **argv) {
     if (vsync) vsync(1);
     double prev = nowMs(), from = prev, longest = 0, sum = 0;
     int frames = 0;
-    while (!quit) {
+    while (!quit && !f.leave) {
         if (runFor > 0 && nowMs() - from > runFor * 1000) break;
         pump();
         double n = nowMs();

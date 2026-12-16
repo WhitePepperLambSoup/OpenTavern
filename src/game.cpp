@@ -8,6 +8,7 @@ double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::s
 // ---------------------------------------------------------------- simulation
 bool Game::loadNow(const std::string &work, const std::string &src) {
     std::vector<std::string> roots, data;
+    if (!match) { from = work; scripts = src; steer = autoCamera; }
 #include "paths.inc"
     bool one = src.empty();                                       // no script folder given: everything comes from one file
     if (one ? !h.loadRules(work + "/tavern.rules") : !h.load(roots, data, work + "/map")) { error = h.vm.errors.empty() ? "map files not found in " + work : h.vm.errors[0]; return false; }
@@ -15,6 +16,28 @@ bool Game::loadNow(const std::string &work, const std::string &src) {
     if (looksReady) maker.listen(h);
     h.begin();
     return true;
+}
+// Another match: everything the last one made goes, the player's settings and saved things stay.
+void Game::again() {
+    double t = nowMs();
+    { std::lock_guard<std::mutex> l(m); todo.clear(); a = b = nullptr; }
+    sound.hush();
+    auto options = h.options;
+    auto bank = h.bankDir, id = h.playerId;
+    int human = h.human, players = h.players;
+    bool all = h.allComputers;
+    uint32_t seed = (h.seed ^ (uint32_t)(t * 977)) * 1664525u | 1;
+    h.~Host();
+    new (&h) Host;
+    h.options = options; h.bankDir = bank; h.playerId = id; h.human = human; h.players = players; h.allComputers = all; h.seed = seed;
+    maker.forget();
+    autoCamera = steer;
+    match++;
+    if (!loadNow(from, scripts)) { failed = true; if (note) note("no further match: " + error); return; }
+    h.advance(62);
+    publish();
+    renewing = false;
+    if (note) note("match " + std::to_string(match + 1) + " ready after " + std::to_string((int)(nowMs() - t)) + " ms");
 }
 void Game::publish() {
     auto s = maker.make(h);
@@ -40,7 +63,7 @@ void Game::camera() {
     if (h.vm.mem[on + h.human]) { autoCamera = false; if (note) note("automatic battle camera switched on"); return; }
     h.click(h.vm.mem[button]);                                  // does nothing as long as the button is not on the screen
 }
-void Game::stepNow(int ms) { for (; ms > 0; ms -= 62) { commands(); camera(); h.advance(62); publish(); } }
+void Game::stepNow(int ms) { if (renewing && !failed) again(); for (; ms > 0; ms -= 62) { commands(); camera(); h.advance(62); publish(); } }
 void Game::start(const std::string &work, const std::string &src) {
     th.start([this, work, src] {
         double t = nowMs();
@@ -56,6 +79,11 @@ void Game::loop() {
     double last = nowMs(), owed = 0, worst = 0, noted = last;
     running = true;
     while (!quit) {
+        if (renewing) {
+            if (failed) { std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; }
+            again();
+            last = noted = nowMs(); owed = worst = 0;
+        }
         double n = nowMs();
         owed += (n - last) * speed;
         last = n;
@@ -93,8 +121,23 @@ void Front::pan(const Scene &s, float dx, float dy) {
     float x = ox, y = oy;
     g.post([x, y](Host &h) { h.scroll(x - h.view.x.v, y - h.view.y.v); });
 }
-void Front::press(float x, float y, bool second) {
-    int c = ui.hit(x, y);
+void Front::press(float x, float y, bool second, bool finger) {
+    int c = ui.hit(x, y), u = 0;
+    if (c >= Ui::AGAIN) {                                       // the port's own choices; from the page of the keys they are asked twice
+        g.sound.play("UI_ActionButtonSelect");
+        if (c == Ui::WATCH) { ui.ending = false; return; }
+        if (!ui.ending && ui.sure != c) { ui.sure = c; return; }
+        if (c == Ui::AGAIN) { g.renewing = true; renewAt = nowMs(); } else leave = true;
+        ui.menu = ui.ending = false; ui.sure = 0;
+        return;
+    }
+    if (ui.ending) return;
+    ui.sure = 0;
+    if (finger && !c && !ui.menu && !ui.open) {                 // a finger is not a mouse: what is closest counts
+        u = r.pick(x, y);
+        if (!u) c = ui.hit(x, y, high * .035f);
+        if (!u && !c) u = r.pick(x, y, high * .04f);
+    }
     if (ui.menu) {                                              // the port's own page
         ui.menu = false;
         g.sound.play("UI_ActionButtonSelect");
@@ -115,7 +158,7 @@ void Front::press(float x, float y, bool second) {
         g.sound.play("UI_ActionButtonSelect"); g.post([c](Host &h) { h.click(c); });
         return;
     }
-    int u = r.pick(x, y);
+    if (!u) u = r.pick(x, y);
     if (!second) { Game *q = &g; g.post([u, q](Host &h) { h.selectUnit(u); q->maker.speak(h, u); }); return; }
     float wx, wy;
     if (!r.ground(x, y, wx, wy)) return;
@@ -123,6 +166,9 @@ void Front::press(float x, float y, bool second) {
 }
 void Front::draw(const Scene &was, const Scene &is, float u, int W, int H) {
     auto mix = [&](float a, float b) { return a + (b - a) * u; };
+    g.maker.enlarge = H < 900 && ui.padHelp;
+    if (match != g.match) { match = g.match; sawEnd = ui.ending = ui.menu = own = false; ui.open = 0; hovered = 0; }
+    if (is.ended && !sawEnd) { sawEnd = ui.ending = true; ui.menu = false; ui.open = 0; }
     bool jump = hypotf(is.cx - was.cx, is.cy - was.cy) > 12;
     cam.x = jump ? is.cx : mix(was.cx, is.cx); cam.y = jump ? is.cy : mix(was.cy, is.cy);
     cam.dist = mix(was.dist, is.dist) * zoom; cam.pitch = mix(was.pitch, is.pitch); cam.yaw = mix(was.yaw, is.yaw); cam.fov = mix(was.fov, is.fov); cam.lift = mix(was.lift, is.lift);
@@ -147,7 +193,7 @@ void Front::jump(int dir) {
         if (d < best) { best = d; bx = x; by = y; }
     };
     ui.each([&](float x, float y, float w, float h) { look(x + w / 2, y + h / 2); });
-    if (!ui.open && !ui.menu) for (auto &u : r.units()) {
+    if (!ui.open && !ui.menu && !ui.ending) for (auto &u : r.units()) {
         if (u.anim == 'd' || u.look < 0) continue;
         float x, y;
         if (!r.project(u.x, u.y, r.height(u.x, u.y) + u.h + r.bodyHeight(u) * .5f, x, y) || x < 4 || y < 4 || x > wide - 4 || y > high - 4) continue;
@@ -158,7 +204,8 @@ void Front::jump(int dir) {
 void Front::padKeys(int pad, double ms) {
     static const std::pair<int, int> keys[] = {{Input::X, 17}, {Input::Y, 34}, {Input::ZL, 31}, {Input::ZR, 19}, {Input::R, 30}, {Input::L, 35}, {Input::MINUS, 15}, {Input::PLUS, 38}, {Input::B, 66}};
     int fresh = pad & ~wasPad;
-    if (fresh & Input::LS) { ui.menu = !ui.menu; ui.open = 0; }
+    if (ui.ending) { if (fresh & Input::B) ui.ending = false; fresh = 0; }
+    if (fresh & Input::LS) { ui.menu = !ui.menu; ui.open = ui.sure = 0; }
     if (ui.menu || ui.open) { if (fresh & Input::B) { ui.menu = false; ui.open = 0; } fresh = 0; }
     if (int c = fresh & Input::B ? ui.closer() : 0) { g.post([c](Host &h) { h.click(c); }); fresh &= ~Input::B; }        // a window with a cross closes
     if (fresh & Input::B && ui.quits()) { g.post([](Host &h) { h.key(29, true); h.key(29, false); }); fresh &= ~Input::B; }          // 放弃 [Q]
@@ -177,7 +224,11 @@ void Front::padKeys(int pad, double ms) {
 void Front::frame(const Input &in, int W, int H, float dt) {
     wide = (float)W; high = (float)H;
     SceneP a, b;
-    if (!g.scenes(a, b)) return;
+    if (!g.scenes(a, b)) {
+        if (g.renewing) ui.loading(g.failed ? 1 : 1 - expf((float)(renewAt - nowMs()) / 4000), g.failed ? "载入失败，请重新启动游戏" : "正在准备新的一局", W, H);
+        wasPad = in.pad; wasL = wasR = false; fingers = 0;
+        return;
+    }
     double ms = nowMs();
     float k = cam.dist * dt * 1.1f;
     pan(*b, in.rx * k, in.ry * k);
@@ -194,21 +245,21 @@ void Front::frame(const Input &in, int W, int H, float dt) {
     if (!in.touch.empty()) {
         cursor = false;
         const Touch &t = in.touch[0];
-        if (!fingers) { sx = lastX = t.x; sy = lastY = t.y; downAt = ms; dragging = longDone = false; px = t.x; py = t.y; showPointer = true; ui.pressed = ui.hit(t.x, t.y); }
+        if (!fingers) { sx = lastX = t.x; sy = lastY = t.y; downAt = ms; dragging = longDone = false; px = t.x; py = t.y; showPointer = true; ui.pressed = downHit = ui.hit(t.x, t.y); }
         if (in.touch.size() >= 2) {
             float d = hypotf(in.touch[0].x - in.touch[1].x, in.touch[0].y - in.touch[1].y);
             if (fingers >= 2 && pinch > 10 && d > 10) zoom = std::min(1.5f, std::max(.45f, zoom * pinch / d));
             pinch = d; dragging = true; ui.pressed = 0;
         } else if (fingers >= 2) { lastX = t.x; lastY = t.y; }
         else {
-            if (!dragging && hypotf(t.x - sx, t.y - sy) > H * .022f) { dragging = true; ui.pressed = 0; }
+            if (!dragging && hypotf(t.x - sx, t.y - sy) > H * .035f && !(downHit && ui.hit(t.x, t.y) == downHit)) { dragging = true; ui.pressed = 0; }
             if (dragging) { float q = 1 / std::max(1.f, r.perUnit()); pan(*b, (lastX - t.x) * q, (t.y - lastY) * q / .83f); }
             lastX = t.x; lastY = t.y;
             if (!dragging && !longDone && ms - downAt > 480) { longDone = true; if (!ui.tipAt(t.x, t.y)) press(t.x, t.y, true); }
         }
         fingers = (int)in.touch.size();
     } else if (fingers) {
-        if (!dragging && !longDone) press(lastX, lastY, false);
+        if (!dragging && !longDone) press(lastX, lastY, false, true);
         fingers = 0; ui.pressed = 0;
         showPointer = false;
     }

@@ -14,7 +14,7 @@ public:
     void frame(const Scene &was, const Scene &is, float u, const Camera &c, int w, int h);   // u: how far from the older to the newer scene
     bool project(float x, float y, float z, float &sx, float &sy) const;      // to pixels of the last frame
     bool ground(float sx, float sy, float &x, float &y) const;                // the floor under a pixel
-    int pick(float sx, float sy) const;                                       // the unit under a pixel
+    int pick(float sx, float sy, float slack = 0) const;                                       // the unit under a pixel
     bool anchor(int unit, float &sx, float &sy, float *halfHeight = nullptr) const;       // the middle of a unit, in pixels
     float height(float x, float y) const;
     unsigned texture(const std::string &n, int *w = nullptr, int *h = nullptr);

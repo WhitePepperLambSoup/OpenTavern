@@ -6,7 +6,7 @@ class Ui {
 public:
     bool init(Pak &pak, Render &r, std::string &err);
     void draw(const Scene &s, float mx, float my, bool pointer, int W, int H, double ms, bool drawCursor);
-    int hit(float x, float y) const;                        // the button under a pixel, 0 if none; below 0: that entry of the open list
+    int hit(float x, float y, float reach = 0) const;                        // the button under a pixel, 0 if none; below 0: that entry of the open list
     int typeOf(int control) const { for (auto &b : boxes) if (b.control == control) return b.type; return 0; }
     int over() const { return hoverId; }                    // what the pointer stands on
     bool quits() const { return quit; }                     // a button that the key Q presses is shown (放弃, 关闭)
@@ -14,12 +14,14 @@ public:
     int closer() const { return cross; }                    // the topmost button with a cross, 0 if none
     int open = 0;                                           // the list whose entries are shown
     bool menu = false, marks = false;                       // the port's own page: keys, and the map's pages that a keyboard would open with F4 to F8; marks: pad names on buttons
-    enum { PAGE = 1 << 20 };                                // its buttons: this + the key
+    bool ending = false;                                    // the match is over: how it went, and what next
+    int sure = 0;                                           // the choice that is asked a second time
+    enum { PAGE = 1 << 20, AGAIN = PAGE + 200, WATCH, LEAVE };                                // its buttons: this + the key
     bool tipAt(float x, float y) const;                     // is there something to explain here
     void loading(float part, const std::string &line, int W, int H);
     void help(int W, int H);                                    // what the pad and touch do
     bool padHelp = false;                                       // also on the loading screen
-    template <class F> void each(F f) const { for (auto &b : boxes) if (b.button && b.w > 2 && (!open || b.control < 0) && (!menu || b.control >= PAGE)) f(b.x, b.y, b.w, b.h); }
+    template <class F> void each(F f) const { for (auto &b : boxes) if (b.button && b.w > 2 && (!open || b.control < 0) && ((!menu && !ending) || b.control >= PAGE)) f(b.x, b.y, b.w, b.h); }
     void label(const std::string &t, float x, float y, float size, uint32_t argb, int W, int H);    // own small notes
     std::set<std::string> missing;                          // images the map asked for that the pack does not have
     int pressed = 0;                                        // the button being held
@@ -71,6 +73,12 @@ private:
     void nine(unsigned t, float x, float y, float w, float h, float corner, uint32_t argb, float v0 = 0, float v1 = 1);
     void cap(unsigned t, float x, float y, float w, float h, uint32_t argb, float v0, float v1, float grey = 0, int blend = 0);
     void bars(const Scene &s);
+    void armies(const Scene &s);
+    void finish(const Scene &s, float mx, float my, bool pointer);
+    void choice(const char *name, int code, float x, float y, float w, float h, float mx, float my, bool pointer);
+    struct Side { int owner = 0; float now = 0, most = 0; } side[2];         // the two armies in sight: life left, and the most it was
+    int64_t bothAt = 0;
+    float sideX = 0, sideY = 0;
     void messages(const Scene &s);
     void list(const SUi &u, float mx, float my, bool pointer);
     void grow(const Scene &s);

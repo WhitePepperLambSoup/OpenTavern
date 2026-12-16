@@ -326,9 +326,14 @@ void Ui::text(const std::string &t, const Style &st, uint32_t color, float x, fl
 }
 
 // ---------------------------------------------------------------- the whole picture
-int Ui::hit(float x, float y) const {
+int Ui::hit(float x, float y, float reach) const {
     for (size_t i = boxes.size(); i--; ) { auto &b = boxes[i]; if (b.button && x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h) return b.control; }
-    return 0;
+    int best = 0;
+    for (auto &b : boxes) if (b.button && b.w > 2 && b.h > 2) {             // not on one: the closest within reach
+        float q = hypotf(std::max(0.f, std::max(b.x - x, x - b.x - b.w)), std::max(0.f, std::max(b.y - y, y - b.y - b.h)));
+        if (q < reach) { reach = q; best = b.control; }
+    }
+    return best;
 }
 bool Ui::tipAt(float x, float y) const {
     for (size_t i = boxes.size(); i--; ) { auto &b = boxes[i]; if (x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h && b.tip) return true; }
@@ -336,9 +341,10 @@ bool Ui::tipAt(float x, float y) const {
 }
 void Ui::bars(const Scene &s) {
     float px = H / 1080.0f;
+    const bool war = side[0].owner && side[1].owner;
     for (auto &u : r->units()) {
         if (u.anim == 'd' || u.look < 0 || u.noDraw || u.lifeMax <= 0 || u.owner <= 0 || u.owner >= 15) continue;
-        if (!u.selected && u.life >= u.lifeMax - .5f && u.shield >= u.shieldMax - .5f) continue;
+        if (!u.selected && (!war || u.safe) && u.life >= u.lifeMax - .5f && u.shield >= u.shieldMax - .5f) continue;      // in a fight everybody shows what they have left
         float x, y, w = std::min(130.f * px, std::max(34.f * px, u.radius * 2.3f * r->perUnit())), hh = 7 * px;
         if (!r->project(u.x, u.y, r->height(u.x, u.y) + u.h + r->bodyHeight(u) + .25f, x, y) || x < -w || x > W + w || y < -20 || y > H + 20) continue;
         x -= w / 2; y -= hh * 2;
@@ -346,7 +352,7 @@ void Ui::bars(const Scene &s) {
             part = std::min(1.f, std::max(0.f, part));
             rect(x - px, y - px, w + 2 * px, hh, 0xE0000000);
             rect(x, y, w * part, hh - 2 * px, c);
-            int n = std::max(2, (int)(w / (9 * px)));
+            int n = std::max(2, (int)(w / ((small() ? 16 : 9) * px)));
             for (int i = 1; i < n; i++) rect(x + w * i / n, y, std::max(1.f, px), hh - 2 * px, 0xC0000000);
             y += hh - px;
         };
@@ -354,6 +360,45 @@ void Ui::bars(const Scene &s) {
         float q = u.life / u.lifeMax;
         bar(q, q > .66f ? 0xFF18C818 : q > .33f ? 0xFFE8D020 : 0xFFE02818);
         if (u.selected && u.energyMax > 0) bar(u.energy / u.energyMax, 0xFFB048E0);
+    }
+}
+// The two armies in sight, and what is left of them: a bar for each under the faces at the top, both to the same measure.
+void Ui::armies(const Scene &s) {
+    float sum[16] = {}, mid[16] = {};
+    int count[16] = {};
+    if (s.world && s.fade < .5f) for (auto &u : r->units()) {
+        if (u.anim == 'd' || u.look < 0 || u.safe || u.lifeMax <= 0 || u.owner <= 0 || u.owner >= 15 || hypotf(u.x - s.cx, u.y - s.cy) > 32) continue;
+        sum[u.owner] += u.life + u.shield; mid[u.owner] += u.x; count[u.owner]++;
+    }
+    int a = 0, b = 0;                                                     // the two largest
+    for (int p = 1; p < 15; p++) if (sum[p] > 0) { if (!a || sum[p] > sum[a]) { b = a; a = p; } else if (!b || sum[p] > sum[b]) b = p; }
+    auto in = [&](int p) { return !p || p == side[0].owner || p == side[1].owner; };
+    if (a && b && (!in(a) || !in(b) || !side[0].owner)) {                  // another fight
+        if (mid[a] / count[a] > mid[b] / count[b]) std::swap(a, b);
+        side[0] = {a, 0, 0}; side[1] = {b, 0, 0};
+    } else if (a && b) bothAt = s.t;
+    else if (!in(a) || (!a && !b) || s.t < bothAt || s.t - bothAt > 6000) { side[0] = side[1] = {}; bothAt = s.t; }
+    if (a && b) bothAt = s.t;
+    for (auto &u : s.ui) if (u.type == 2 && u.y < 60 && u.image.find("ui_avatar_frame") != std::string::npos) {      // the faces say who is on which side
+        size_t n = u.tip.find("电脑 ");
+        int p = n != std::string::npos ? atoi(u.tip.c_str() + n + strlen("电脑 ")) : u.tip.find(">玩家<") != std::string::npos ? s.human : 0, at = u.x + u.w / 2 > W / S / 2;
+        if (p && side[1 - at].owner == p) std::swap(side[0], side[1]);
+    }
+    for (auto &q : side) { q.now = sum[q.owner]; q.most = std::max(q.most, q.now); }
+    if (!side[0].owner) return;
+    const float k = small() ? 1.2f : 1, full = std::max(1.f, std::max(side[0].most, side[1].most)), w = 190 * k * S, h = 13 * k * S, y = 86 * k * S, c = W / 2.f;
+    const Style &f = style("triggercontrollabel");
+    for (int i = 0; i < 2; i++) {
+        float x = i ? c + 5 * S : c - 5 * S - w, part = w * std::min(1.f, side[i].now / full);
+        bool mine = side[i].owner == s.human, other = side[1 - i].owner == s.human;
+        uint32_t col = mine ? 0xFF28C838 : other ? 0xFFE03828 : i ? 0xFFF09020 : 0xFF3890F0;
+        rect(x - 2 * S, y - 2 * S, w + 4 * S, h + 4 * S, 0xD0000000);
+        rect(i ? x : x + w - part, y, part, h, col);
+        Style st = f;
+        st.h = i ? 'l' : 'r'; st.v = 't'; st.px = 24; st.outline = 2; st.flags |= 1;
+        static Style keep[2];
+        keep[i] = st;
+        text(std::to_string((int)(side[i].now + .5f)), keep[i], 0xFFFFFFFF, x, y + h + 2 * S, w, 30 * k * S, 1, 24 * k * S);
     }
 }
 // Parts without a style of their own get the one the game's dialog templates name.
@@ -378,7 +423,7 @@ void Ui::grow(const Scene &s) {
     auto cover = [&](const SUi &u, float k) {
         const Style &st = styleOf(u);
         float w = u.w * S, h = u.h * S, x = u.x * S, y = u.y * S;
-        Layout &L = layout(marked(u.text), st, 0, st.px * S * k, w > 2 ? w : 1e9f);
+        Layout &L = layout(marked(u.text), st, 0, st.px * S * k * u.zoom, w > 2 ? w : 1e9f);
         if (w > 2) x += st.h == 'r' ? w - L.w : st.h == 'l' ? 0 : (w - L.w) / 2;
         if (h > 2) y += st.v == 't' ? 0 : st.v == 'b' ? h - L.h : (h - L.h) / 2;
         return R{x, y, x + L.w, y + L.h, L.h / k};
@@ -393,7 +438,7 @@ void Ui::grow(const Scene &s) {
         const R was = u.image.empty() ? at[i] : cover(u, 1);
         for (; k > 1.01f; k -= .1f) {
             R n = cover(u, k);
-            bool ok = (u.w <= 2 || n.c - n.a <= std::max(u.w * S, was.c - was.a) + 1) && (u.h <= 2 || n.d - n.b <= std::max(u.h * S, was.d - was.b) + 1) && (n.lines <= was.lines * 1.1f || was.lines > styleOf(u).px * S * 1.5f || (was.c - was.a) * k > u.w * S * 1.25f);      // one line stays one line, or breaks well
+            bool ok = (u.w <= 2 || n.c - n.a <= std::max(u.w * S, was.c - was.a) + 1) && (u.h <= 2 || n.d - n.b <= std::max(u.h * S, was.d - was.b) + 1) && (n.lines <= was.lines * 1.1f || was.lines > styleOf(u).px * S * u.zoom * 1.5f || (was.c - was.a) * k > u.w * S * 1.25f);      // one line stays one line, or breaks well
             for (size_t j = 0; ok && j < s.ui.size(); j++) {
                 auto &v = s.ui[j];
                 if (j == i || v.owner != u.owner || v.alpha < .05f || (v.text.empty() && (v.image.empty() || v.image.find("blank") != std::string::npos))) continue;
@@ -454,25 +499,49 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
     boxes.clear();
     cross = 0; quit = watch = false;
     if (s.world) bars(s);
+    armies(s);
     if (s.fade > .002f) rect(0, 0, (float)W, (float)H, fade(0xFF000000, s.fade));          // the world goes dark, the map's dialogs stay readable on it
     const SUi *under = nullptr;
+    struct Nudge { int owner; float dx, dy; };
+    std::vector<Nudge> nudge;                                                             // cards that would reach over the edge of the screen
+    for (size_t i = 0, j; i < s.ui.size(); i = j) {
+        float l = 1e9f, t = 1e9f, g = -1e9f, b = -1e9f, ux, uy;
+        for (j = i; j < s.ui.size() && s.ui[j].owner == s.ui[i].owner; j++) { auto &u = s.ui[j]; l = std::min(l, u.x); t = std::min(t, u.y); g = std::max(g, u.x + u.w); b = std::max(b, u.y + u.h); }
+        if (!s.ui[i].unit || g - l < 300 || s.ui[i].zoom <= 1 || !s.world || !r->anchor(s.ui[i].unit, ux, uy)) continue;
+        auto off = [](float a, float b, float from, float to) { return a < from ? from - a : b > to ? to - b : 0; };
+        nudge.push_back({s.ui[i].owner, off(ux + l * S, ux + g * S, 320 * S, W - 8 * S), off(uy + t * S, uy + b * S, 200 * S, H - 84 * S)});      // clear of the faces at the top and the buttons in the lower corner
+    }
+    auto place = [&](const SUi &u, float &x, float &y) {
+        float ux, uy;
+        if (!s.world || !r->anchor(u.unit, ux, uy)) return false;
+        x += ux; y += uy;
+        for (auto &n : nudge) if (n.owner == u.owner) { x += n.dx; y += n.dy; }
+        return true;
+    };
     for (auto &u : s.ui) {
         float x = u.x * S, y = u.y * S, bw = u.w * S, bh = u.h * S;
-        if (u.unit) { float ux, uy; if (!s.world || !r->anchor(u.unit, ux, uy)) continue; x += ux; y += uy; }
+        if (u.unit && !place(u, x, y)) continue;
         if (x > W || y > H || x + bw < 0 || y + bh < 0) { if (bw > 2 && bh > 2) continue; }
         bool button = u.type >= 3 && u.type <= 6 && u.enabled, over = pointer && mx >= x && my >= y && mx < x + bw && my < y + bh;
         if (u.alpha > .5f && (u.text == "Q" || u.text.find("[Q]") != std::string::npos)) quit = true;
         if (u.alpha > .5f && u.text.find("A/D键") != std::string::npos) { watch = true; watchX = x + bw / 2; watchY = y + bh / 2; }
         if (u.type != 100 && u.type != 12) { boxes.push_back({u.control, x, y, bw, bh, button, !u.tip.empty(), u.type}); if (over && (button || !u.tip.empty())) under = &u; if (button && u.image.find("button_x_") != std::string::npos) cross = u.control; }
     }
-    if (open || menu) under = nullptr;
+    if (open || menu || ending) under = nullptr;
     grow(s);
     const SUi *shown = nullptr;
+    auto life = [&](const SUi &u) {                                                       // the life of every player as a number: the bar in the picture is a few pixels high
+        const float full = u.h / u.zoom, edge = full > 125 ? 13.f : 11.f;                // the map draws the bar this much wider than the life is
+        const int life = (int)((u.w / u.zoom - edge) / (full - 2 * edge) * 100 + .5f);
+        static Style n;
+        n = style("triggercontrollabel"); n.h = 'c'; n.v = 't'; n.outline = 2; n.flags |= 1;
+        text(std::to_string(life), n, life > 66 ? 0xFF50F060 : life > 33 ? 0xFFFFE040 : 0xFFFF6050, u.x * S, (u.y + u.h * .97f) * S, u.h * S, 40 * S, u.alpha, 27 * S * u.zoom);
+    };
     int hov = under ? under->control : 0;
     if (hov != hoverId) { hoverId = hov; hoverAt = ms; }
     for (auto &u : s.ui) {
         float x = u.x * S, y = u.y * S, bw = u.w * S, bh = u.h * S;
-        if (u.unit) { float ux, uy; if (!s.world || !r->anchor(u.unit, ux, uy)) continue; x += ux; y += uy; }
+        if (u.unit && !place(u, x, y)) continue;
         if (u.type == 100) { if (unsigned t = image("standardgametooltip")) frame(t, x, y, bw, bh, fade(0xFFFFFFFF, u.alpha)); continue; }
         bool over = u.control && u.control == hov;
         const std::string &pic = over && !u.hover.empty() ? u.hover : u.image;
@@ -487,7 +556,7 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
                 if ((u.imageType == 2 || u.imageType == 3)) frame(t, x, y, bw, bh, k, v0, v1);
                 else if (u.imageType == 5) nine(t, x, y, bw, bh, std::min(bw, bh) / 3, k, v0, v1);
                 else if (u.imageType == 4) cap(t, x, y, bw, bh, k, v0, v1, grey, u.blend);
-                else { use(t, u.blend); quad(x, y, bw, bh, 0, v0, u.tiled ? bw / S / std::max(1, d.first) : 1, u.tiled ? bh / S / std::max(1, d.second) : v1, k, k, grey, u.rot * 3.14159265f / 180); }
+                else { use(t, u.blend); quad(x, y, bw, bh, 0, v0, u.tiled ? bw / S / u.zoom / std::max(1, d.first) : 1, u.tiled ? bh / S / u.zoom / std::max(1, d.second) : v1, k, k, grey, u.rot * 3.14159265f / 180); }
                 if (over && u.hover.empty() && u.type == 3) { use(t, 4); quad(x, y, bw, bh, 0, v0, 1, v1, fade(0x50FFFFFF, a), fade(0x50FFFFFF, a), 0); }
             }
         } else if (u.type == 3 && bw > 8 && u.text.size()) {
@@ -500,30 +569,32 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
             uint32_t k = fade(0xFFFFFFFF, a);
             if (unsigned t = image(over ? "standardpulldownhover" : "standardpulldown")) cap(t, x, y, bw, bh, k, v, v + .5f);
             if (unsigned t = image(over ? "standardpulldownarrowhover" : "standardpulldownarrow")) { use(t, 0); quad(x + bw - 50 * S, y + bh / 2 - 9.5f * S, 25 * S, 19 * S, 0, v, 1, v + .5f, k, k, 0); }
-            if (u.chosen >= 1 && u.chosen <= (int)u.items.size()) { const Style &st = styleOf(u); text(u.items[u.chosen - 1], st, 0, x + 20 * S, y + 2 * S, bw - 72 * S, bh, a, st.px * S * (small() ? 1.3f : 1)); }
+            if (u.chosen >= 1 && u.chosen <= (int)u.items.size()) { const Style &st = styleOf(u); text(u.items[u.chosen - 1], st, 0, x + 20 * S, y + 2 * S, bw - 72 * S, bh, a, st.px * S * (small() ? 1.3f : 1) * u.zoom); }
             if (open == u.control) shown = &u;
             continue;
         }
         if (u.type == 9) {                                                                // a line to type in: only shown here; the game has no picture for its frame
             const Style &st = styleOf(u);
-            text(u.text, st, 0, x + 12 * S, y, 1e6f, bh, a, st.px * S);
+            text(u.text, st, 0, x + 12 * S, y, 1e6f, bh, a, st.px * S * u.zoom);
             continue;
         }
         if (!u.text.empty()) {
             const Style &st = styleOf(u);
             uint32_t tc = !c || !(c >> 8) ? 0 : col;                                      // black means "as the style says"
             auto g = grown.find(std::to_string(u.owner) + " " + u.style);
-            text(marked(u.text), st, u.type == 2 ? 0 : tc, x, y, bw, bh, a, st.px * S * (g == grown.end() ? 1 : g->second));
+            text(marked(u.text), st, u.type == 2 ? 0 : tc, x, y, bw, bh, a, st.px * S * u.zoom * (g == grown.end() ? 1 : g->second));
         }
+        if (u.type == 2 && bh > 20 * S && u.image.find("ui_avatar_health_bar_2_") != std::string::npos) life(u);
     }
     static const Style note;
     for (auto &t : s.tags) { float x, y; if (s.world && r->project(t.x, t.y, r->height(t.x, t.y) + t.h + 1, x, y)) { Style st = note; st.h = 'c'; static Style keep; keep = st; text(t.text, keep, 0, x - 200 * S, y - 16 * S, 400 * S, 32 * S, 1, 26 * S); } }
     messages(s);
     if (open && !shown) open = 0;
     if (shown) list(*shown, mx, my, pointer);
-    if (menu) page(mx, my, pointer);
+    if (ending) finish(s, mx, my, pointer);
+    else if (menu) page(mx, my, pointer);
     else if (small() && s.world && padHelp) {                                             // a finger's way to that page
-        float q = 50 * S, x = W - q - 8 * S, y = 78 * S;
+        float q = 72 * S, x = W - q - 10 * S, y = 92 * S;
         rect(x, y, q, q, 0x70081420);
         for (int i = 0; i < 3; i++) rect(x + q * .24f, y + q * (.28f + .2f * i), q * .52f, std::max(1.f, 4 * S), 0xB0A8D8FF);
         boxes.push_back({PAGE, x - 8 * S, y - 8 * S, q + 16 * S, q + 16 * S, true, false, 3});
@@ -593,6 +664,49 @@ float Ui::keysTable() {
     }
     return y + h;
 }
+void Ui::choice(const char *name, int code, float x, float y, float w, float h, float mx, float my, bool pointer) {
+    bool over = pointer && mx >= x && mx < x + w && my >= y && my < y + h;
+    static Style st;
+    st.h = st.v = 'c';
+    if (unsigned t = image(over ? "standardgluebuttonhover" : "standardgluebuttonnormal")) frame(t, x, y, w, h, 0xFFFFFFFF, 0, .5f); else rect(x, y, w, h, 0xE0103050);
+    text(name, st, 0xFFFFFFFF, x + 8 * S, y, w - 16 * S, h, 1, 36 * S);
+    boxes.push_back({code, x, y, w, h, true, false, 3});
+}
+// How the match went for everybody, and what next.
+void Ui::finish(const Scene &s, float mx, float my, bool pointer) {
+    std::vector<int> who;
+    for (int p = 1; p < 9; p++) if (s.place[p] > 0 || s.life[p] > 0) who.push_back(p);
+    std::sort(who.begin(), who.end(), [&](int a, int b) {                                  // those still in by their life, then in the order they went out
+        bool la = s.life[a] > 0, lb = s.life[b] > 0;
+        return la != lb ? la : la && s.life[a] != s.life[b] ? s.life[a] > s.life[b] : s.place[a] != s.place[b] ? s.place[a] < s.place[b] : a < b;
+    });
+    int mine = 0;
+    for (size_t i = 0; i < who.size(); i++) if (who[i] == s.human) mine = (int)i + 1;
+    if (s.place[s.human] > 0) mine = s.place[s.human];
+    static Style head, left, right;
+    head.h = head.v = left.v = right.v = 'c'; left.h = 'l'; right.h = 'r';
+    boxes.clear();
+    rect(0, 0, (float)W, (float)H, 0xA0000000);
+    const float w = 1180 * S, row = 68 * S, h = 300 * S + row * std::max<size_t>(1, who.size()), x = (W - w) / 2, y = (H - h) / 2;
+    rect(x - 3 * S, y - 3 * S, w + 6 * S, h + 6 * S, 0xFF2A78C0);
+    rect(x, y, w, h, 0xF4081420);
+    text(s.ended == 1 || mine == 1 ? "胜利！" : mine ? "第 " + std::to_string(mine) + " 名" : "本局结束", head, s.ended == 1 || mine == 1 ? 0xFFFFD850 : 0xFFFFFFFF, x, y + 20 * S, w, 100 * S, 1, 76 * S);
+    for (size_t i = 0; i < who.size(); i++) {
+        const int p = who[i], life = std::max(0, s.life[p]);
+        const float ry = y + 130 * S + row * i, full = 480 * S, bx = x + 500 * S;
+        if (p == s.human) rect(x + 14 * S, ry, w - 28 * S, row - 4 * S, 0x6030A0FF);
+        text(std::to_string(i + 1), right, 0xFFA0C8E8, x + 20 * S, ry, 70 * S, row - 4 * S, 1, 42 * S);
+        text(p == s.human ? "玩家" : "电脑 " + std::to_string(p), left, p == s.human ? 0xFFFFFFFF : 0xFFD0D8E0, x + 130 * S, ry, 330 * S, row - 4 * S, 1, 42 * S);
+        if (!life) { text("出局", left, 0xFF8090A0, bx, ry, 300 * S, row - 4 * S, 1, 36 * S); continue; }
+        rect(bx, ry + 20 * S, full, row - 44 * S, 0xFF203040);
+        rect(bx, ry + 20 * S, full * std::min(1.f, life / 100.f), row - 44 * S, life > 66 ? 0xFF28C838 : life > 33 ? 0xFFE8C820 : 0xFFE03828);
+        text(std::to_string(life), right, 0xFFFFFFFF, bx + full, ry, 110 * S, row - 4 * S, 1, 42 * S);
+    }
+    const float bw = (w - 100 * S) / 3, by = y + h - 140 * S;
+    choice("再来一局", AGAIN, x + 30 * S, by, bw, 110 * S, mx, my, pointer);
+    choice("继续观看", WATCH, x + 50 * S + bw, by, bw, 110 * S, mx, my, pointer);
+    choice("退出游戏", LEAVE, x + 70 * S + 2 * bw, by, bw, 110 * S, mx, my, pointer);
+}
 // The port's own page: what the keys do, and the pages of the map that its players open with F4 to F8.
 void Ui::page(float mx, float my, bool pointer) {
     static const struct { const char *name; int key; } go[] = {{"更新说明", 91}, {"酒馆百科", 94}, {"个人数据和设置", 93}, {"社区", 92}, {"赞助鸣谢", 90}, {"返回", 0}};
@@ -607,6 +721,9 @@ void Ui::page(float mx, float my, bool pointer) {
         text(go[i].name, st, 0xFFFFFFFF, x + 8 * S, y, w - 16 * S, h, 1, 30 * S);
         boxes.push_back({PAGE + go[i].key, x, y, w, h, true, false, 3});
     }
+    x = (W - 1500 * S) / 2; y += h + 14 * S;
+    choice(sure == AGAIN ? "再按一次，放弃本局重新开始" : "重新开始一局", AGAIN, x + 3 * S, y, 744 * S, 100 * S, mx, my, pointer);
+    choice(sure == LEAVE ? "再按一次，退出游戏" : "退出游戏", LEAVE, x + 753 * S, y, 744 * S, 100 * S, mx, my, pointer);
 }
 void Ui::help(int w, int h) { W = w; H = h; S = H / 1200.0f; begin(); keysTable(); flush(); glDisable(GL_BLEND); }
 void Ui::label(const std::string &t, float x, float y, float size, uint32_t c, int w, int h) {

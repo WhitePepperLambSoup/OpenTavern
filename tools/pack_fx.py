@@ -60,14 +60,30 @@ def actions(D, effects):
     return out
 
 
+PLAIN = r"(ValidateUnit (NotDead|IsNotConstructing|IsNotFlying)|ValidateUnitType Not\w+|ValidatePlayer NoDarkProtoss|!Option Model Low|!Validate\w+ \w+)$"      # conditions that ordinarily hold
+
+
+def size(D, i):
+    """How actor i is sized and where it sits: (size, times the wearer's width, inherits, place, shown once)."""
+    c = list(D.chain("actor", i))
+    own = next((o.get("Send").split()[1] for x in c for o in x.findall("On") if o.get("Terms", "").strip(" ;") == "ActorCreation" and not o.get("Target") and (o.get("Send") or "").startswith("SetScale ")), "1")
+    own = [abs(float(v)) for v in own.split(",")]
+    mod = D.val("actor", i, "Model", "##id##").replace("##id##", i)
+    fit = float(D.val("actor", i, "AutoScaleFactor") or 0) / float(D.val("model", mod, "RadiusLoose") or 1)
+    has = lambda n: next((y.get("value") == "1" for x in c for y in x.findall("Inherits") if y.get("index") == n), False)
+    ops = next((y.get("Ops") for x in c for y in x.findall("HostSiteOps") if y.get("Ops")), "")
+    at = next((b for a, b in (("Overhead", "o"), ("Center", "c"), ("Head", "h"), ("Weapon", "w"), ("Target", "c"), ("RandomDamage", "c"), ("Shadow", "g")) if a in ops), "-")
+    return round((own[0] * own[1]) ** .5 if len(own) > 1 else own[0], 4), round(fit, 4), has("Scale") + 2 * has("BaseModelScale"), at, int(any(x.get("id") == "ModelAnimationStyleOneShot" for x in c))
+
+
 def links(D, net, unitOf):
-    """(kind, name, event, place, only this unit type, sound, model) for everything that appears when a behaviour or effect starts or ends."""
+    """(kind, name, event, place, only this unit type, sound, model, size...) for everything that appears when a behaviour, effect or ability starts or ends."""
     out, seen = [], set()
     def show(i):                                                                # what creating actor i means
         if i not in D.e["actor"]: return None
         tag = D.e["actor"][i][0].tag
-        if tag.startswith("CActorSound"): return D.val("actor", i, "Sound", i).replace("##id##", i), ""
-        if tag.startswith("CActorModel") and "Material" not in tag: return "", D.val("actor", i, "Model", "##id##").replace("##id##", i)
+        if tag.startswith("CActorSound"): return D.val("actor", i, "Sound", i).replace("##id##", i), "", (1, 0, 0, "-", 0)
+        if tag.startswith("CActorModel") and "Material" not in tag: return "", D.val("actor", i, "Model", "##id##").replace("##id##", i), size(D, i)
         return None
     for i, l in D.e["actor"].items():
         if l[0].get("default") == "1": continue
@@ -76,15 +92,21 @@ def links(D, net, unitOf):
         for x in D.chain("actor", i):
             for on in x.findall("On"):
                 terms = [t.strip() for t in fill(on.get("Terms", ""), id=i, unitName=who or i).split(";")]
-                m = re.match(r"(Behavior|Effect)\.(\w+)\.(On|Off|Start|Stop)$", terms[0])
+                m = re.match(r"(Behavior|Effect|Abil)\.(\w+)\.(On|Off|Start|Stop|Impact|TargetStart|(?:Source|Target)(?:Prep|Cast|Channel)Start)$", terms[0])
                 send = fill(on.get("Send", ""), id=i, unitName=who or i).split()
                 if not m or not send or send[0] != "Create" or m.group(2) not in net[m.group(1).lower()]: continue
-                rest = [t for t in terms[1:] if t and not t.startswith("At ") and not t.startswith("FromEffectTreeDescendant")]
+                rest = [t for t in terms[1:] if t and not t.startswith("At ") and not t.startswith("FromEffectTreeDescendant") and not re.match(PLAIN, t)]
+                if (m.group(1) == "Abil") != m.group(3).startswith(("Source", "Target")) and m.group(3) != "TargetStart": continue
                 if rest: continue                                               # depends on more than this engine keeps track of
                 got = show(send[1] if len(send) > 1 else i)
                 if not got or (got[0] and got[0] not in D.e["sound"]): continue
                 at = next((t[3:].strip() for t in terms[1:] if t.startswith("At ")), "Effect")
-                row = (m.group(1)[0], m.group(2), m.group(3), at[:1], who, *got)
+                event = m.group(3)
+                if m.group(1) == "Abil": at, event = event[:6], event[6:-5]
+                elif event in ("Impact", "TargetStart"):
+                    if event == "TargetStart": got = (*got[:2], (*got[2][:4], 2))                  # stays as long as the effect keeps working on the same target
+                    at, event = "Target" if at == "Effect" else at, "Start"
+                row = (m.group(1)[0], m.group(2), event, at[:1], who, *got)
                 if row not in seen: seen.add(row); out.append(row)
     return out
 

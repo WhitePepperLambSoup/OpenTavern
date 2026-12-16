@@ -49,6 +49,7 @@ struct Ctx {
     int trig = 0, player = 0, unit = 0, unit2 = 0, control = 0, key = 0, dmgPlayer = 0, order = 0;
     int32_t chat = 0, effect = 0, behavior = 0, amount = 0, attempted = 0;
     bool ctrl = false, alt = false, death = false;
+    int how = 0;                                      // kind of death, as c_deathType
 };
 struct Job { int id = 0, waitFor = 0; gx::Thread t; Ctx c; };
 struct Trig { int fn; bool on; };
@@ -152,6 +153,7 @@ public:
     uint64_t frames = ~0ull;                     // which of the standard screen parts are shown to the player
     std::string light;                           // the light setting the script chose
     bool worldShown = true;
+    int ended = 0;                               // the match is over for the player: 1 won, 2 lost, 3 neither
     double fade = 0, fadeFrom = 0, fadeTo = 0; int64_t fade0 = 0, fade1 = 0;      // 1 = black
     std::vector<Msg> msgs;
     std::string stats;                           // values in use, for the log
@@ -221,6 +223,7 @@ private:
     void runJob(Job &j);
     void bindAll();
 public:
+    int makeUnit(const std::string &type, int owner, int32_t x, int32_t y, int32_t face);
     int C(const char *n) const { auto i = consts.find(n); return i == consts.end() ? -999 : i->second; }
 private:
     // Values the script makes by the thousand. collect() finds the ones nothing refers to any more; their slots are used again.
@@ -246,8 +249,7 @@ private:
     void collect();
     bool inside(int rgn, int32_t x, int32_t y) const;
     bool filterOk(int f, const Unit &u) const;
-    int makeUnit(const std::string &type, int owner, int32_t x, int32_t y, int32_t face);
-    void killUnit(int u, int killer, bool remove);
+    void killUnit(int u, int killer, bool remove, int how = 0);
     std::string fieldOf(int c, const std::string &id, const std::string &path, int player) const;
     int32_t number(const std::string &kind, const std::string &id, const std::string &path, double def = 0) const;
     void setProp(int c, int p, int grp, int32_t v);

@@ -579,10 +579,10 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     };
     lines("units.tsv", [&](const char *l) {
         char n[96], m[128];
-        float sc = 1, ht = 0;
-        if (sscanf(l, "%95[^\t]\t%127[^\t]\t%f\t%f", n, m, &sc, &ht) < 2) return;
+        float sc = 1, ht = 0, wide = .5f;
+        if (sscanf(l, "%95[^\t]\t%127[^\t]\t%f\t%f\t%f", n, m, &sc, &ht, &wide) < 2) return;
         int k = model(m);
-        if (k >= 0) { maker.looks[n] = (int)looks.size(); looks.push_back({k, sc, ht}); }
+        if (k >= 0) { maker.looks[n] = (int)looks.size(); looks.push_back({k, sc, ht}); maker.wide.push_back(wide); maker.base.push_back(sc); }
     });
     auto more = [&](const std::string &key, const std::string &file, float sc) {
         if (file.size() < 3 || maker.looks.count(key)) return;
@@ -592,9 +592,9 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     auto cells = [](const char *l) { std::vector<std::string> o(1); for (; *l; l++) if (*l == '\t') o.emplace_back(); else o.back() += *l; return o; };
     lines("named.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 2) more(f[0], f[1], (float)atof(f[2].c_str())); });
     lines("deaths.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 4) more(f[3], f[3], (float)atof(f[4].c_str())); });
-    lines("links.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 7) more(f[6], f[6], (float)atof(f[7].c_str())); });
+    lines("links.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 7) more(f[6] + "@" + f[7], f[6], (float)atof(f[7].c_str())); });
     lines("beams.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 3) more(f[2], f[2], (float)atof(f[3].c_str())); });
-    lines("fx.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 4) { more(f[2], f[2], 1); more(f[4], f[4], 1); } });
+    lines("fx.tsv", [&](const char *l) { auto f = cells(l); if (f.size() > 6) { more(f[2] + "@" + f[5], f[2], (float)atof(f[5].c_str())); more(f[4] + "@" + f[6], f[4], (float)atof(f[6].c_str())); } });
     for (auto &l : looks) {                                       // how long each one lasts when it is shown once
         const Model &m = models[l.model];
         float len = 0;
@@ -827,14 +827,14 @@ bool Render::anchor(int id, float &sx, float &sy, float *half) const {
     }
     return false;
 }
-int Render::pick(float sx, float sy) const {
+int Render::pick(float sx, float sy, float slack) const {
     int best = 0;
     float bd = 1e9f;
     for (auto &u : shown) {
         if (u.anim == 'd' || u.look < 0 || u.noDraw) continue;
         float x, y, ex, ey, r = std::max(.5f, u.radius), z = height(u.x, u.y) + u.h + bodyHeight(u) * .4f;
         if (!project(u.x, u.y, z, x, y) || !project(u.x + r * 1.25f, u.y, z, ex, ey)) continue;
-        float d = hypotf(x - sx, y - sy) / std::max(H * .022f, fabsf(ex - x));
+        float d = hypotf(x - sx, y - sy) / (std::max(H * .022f, fabsf(ex - x)) + slack);
         if (d < 1 && d < bd) { bd = d; best = u.id; }
     }
     return best;
@@ -1050,7 +1050,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
             plan(l.model, x, y, z, l.scale, 0, q.team, !q.act.empty() ? q.act.c_str() : q.loop ? "hold" : "once", (int)q.id, age2, false, false, q.id, hue, q.rgb, to);
             continue;
         }
-        if (q.unit) for (auto &o : shown) if (o.id == q.unit) { x = o.x; y = o.y; h3 += q.spot == 'o' ? bodyHeight(o) + .2f : q.spot == 'c' ? bodyHeight(o) * .45f : 0; break; }
+        if (q.unit) for (auto &o : shown) if (o.id == q.unit) { x = o.x; y = o.y; h3 += q.spot == 'o' ? bodyHeight(o) + .2f : q.spot == 'c' ? bodyHeight(o) * .45f : q.spot == 'h' ? bodyHeight(o) * .85f : q.spot == 'w' ? bodyHeight(o) * .55f : q.spot == 'g' ? -o.h : 0; break; }
         float hue[4] = {q.tint[0], q.tint[1], q.tint[2], q.alpha}, age = q.age - (1 - mixU) * (is.t - was.t);
         plan(l.model, x, y, height(x, y) + h3, l.scale * q.scale, q.face, q.team, !q.act.empty() ? q.act.c_str() : q.loop ? "stand" : "once", (int)q.id, std::max(0.f, age), q.loop, false, q.id, hue, q.rgb);
     }

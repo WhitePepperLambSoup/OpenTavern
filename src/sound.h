@@ -20,6 +20,7 @@ public:
     void listen(float x, float y, float dist) { lx = x; ly = y; ld = dist; }
     void mix(int16_t *out, int frames);                       // stereo, 48 kHz
     void drain();                                             // wait until every cue has been taken up (unattended checks)
+    void hush() { { std::lock_guard<std::mutex> q(m); todo.clear(); } std::lock_guard<std::mutex> q(vm); for (auto &v : voices) v.fade = 1 / 9600.f; }      // everything fades away
     void stop();
     ~Sound() { stop(); }
 

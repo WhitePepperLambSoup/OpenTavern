@@ -18,17 +18,27 @@ static std::vector<std::string> cut(const std::string &s, char c) {
 void SceneMaker::load(const std::function<std::string(const char *)> &text) {
     auto name = [](const std::string &s) { return s == "-" ? std::string() : s; };
     auto look = [&](const std::string &s) { auto i = looks.find(s); return i == looks.end() ? -1 : i->second; };
-    for (auto &l : cut(text("fx.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 5) fx[f[0]] = {name(f[1]), name(f[3]), look(f[2]), look(f[4])}; }
+    for (auto &l : cut(text("fx.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 7) fx[f[0]] = {name(f[1]), name(f[3]), look(f[2] + "@" + f[5]), look(f[4] + "@" + f[6])}; }
     for (auto &l : cut(text("deaths.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 6) { Death d; d.sound = name(f[1]); d.voice = name(f[2]); d.body = look(f[3]); d.say = name(f[5]); deaths[f[0]] = d; } }
     for (auto &l : cut(text("beams.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 4 && look(f[2]) >= 0) beams[f[0]].push_back({f[1][0], look(f[2])}); }
-    for (auto &l : cut(text("links.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 8) links[f[0] + ":" + f[1] + ":" + f[2]].push_back({f[3][0], name(f[4]), name(f[5]), look(f[6])}); }
+    for (auto &l : cut(text("links.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 13) links[f[0] + ":" + f[1] + ":" + f[2]].push_back({f[3][0], name(f[4]), name(f[5]), look(f[6] + "@" + f[7]), (float)atof(f[8].c_str()), (float)atof(f[9].c_str()), atoi(f[10].c_str()), f[11][0] == '-' ? (char)0 : f[11][0], f[12][0] == '1', f[12][0] == '2'}); }
 }
-void SceneMaker::spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team) {
+void SceneMaker::spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team, float scale, char spot) {
     if (look < 0 || sparks.size() > 400 || hypot(x - h.view.x.v, y - h.view.y.v) > 45) return;
     Spark s;
-    s.t.id = ++ids; s.t.look = look; s.t.x = (float)x; s.t.y = (float)y; s.t.h = hgt; s.t.face = face; s.t.unit = unit; s.t.team = team; s.t.loop = false;
+    s.t.id = ++ids; s.t.look = look; s.t.x = (float)x; s.t.y = (float)y; s.t.h = hgt; s.t.face = face; s.t.unit = unit; s.t.team = team; s.t.loop = false; s.t.scale = scale; s.t.spot = spot;
     s.t0 = h.now; s.len = look < (int)length.size() ? std::max(250.f, std::min(6000.f, length[look])) : 1000;
     sparks.push_back(s);
+}
+float SceneMaker::size(Host &h, const Link &k, int u) {
+    float s = k.size;
+    if (u <= 0 || u >= (int)h.units.size()) return s;
+    auto i = looks.find(h.vm.cstr(h.units[u].type));
+    const size_t at = i == looks.end() ? wide.size() : (size_t)i->second;
+    if (k.fit > 0) s *= k.fit * (at < wide.size() ? wide[at] : .5f);
+    else if (k.inherit & 2 && at < base.size()) s *= base[at];
+    if (k.inherit & 1) s *= (float)h.battle->st(u).scale;
+    return s;
 }
 void SceneMaker::speak(Host &h, int u) {
     if (u <= 0 || u >= (int)h.units.size() || h.units[u].owner != h.human || !h.units[u].alive) return;
@@ -68,8 +78,28 @@ void SceneMaker::listen(Host &h) {
             int u = k.at == 'C' ? n.caster : k.at == 'S' || k.at == 'O' ? src : n.target;
             P2 at = u > 0 && u < (int)h.units.size() ? P2{fl(h.units[u].x), fl(h.units[u].y)} : k.at == 'C' ? n.c : k.at == 'S' ? n.s : n.t;
             if (!k.only.empty() && (src <= 0 || h.vm.cstr(h.units[src].type) != k.only)) continue;
+            if (k.hold && k.look >= 0) {
+                Spark *old = nullptr;
+                for (auto &q : sparks) if (q.hold && q.t.unit == u && q.t.look == k.look) { old = &q; break; }
+                if (!old) { size_t had = sparks.size(); spark(h, k.look, at.x, at.y, tall(u), face(u), u, n.player, size(h, k, u), k.spot); if (sparks.size() == had) continue; old = &sparks.back(); old->hold = old->t.loop = true; }
+                old->len = (float)(h.now - old->t0) + 700;
+                continue;
+            }
             if (!k.sound.empty()) h.hearAt(k.sound, at.x, at.y);
-            spark(h, k.look, at.x, at.y, tall(u), face(u), k.at == 'E' ? 0 : u, n.player);
+            spark(h, k.look, at.x, at.y, tall(u), face(u), k.at == 'E' ? 0 : u, n.player, size(h, k, u), k.at == 'E' ? 0 : k.spot);
+        }
+    };
+    h.battle->onAbil = [this, p](const std::string &id, const char *stage, const Node &n) {
+        Host &h = *p;
+        auto l = links.find("A:" + id + ":" + stage);
+        if (l == links.end() || hypot(n.c.x - h.view.x.v, n.c.y - h.view.y.v) > 45) return;
+        for (auto &k : l->second) {
+            const int u = k.at == 'T' ? n.target : n.caster;
+            const bool is = u > 0 && u < (int)h.units.size();
+            const P2 at = is ? P2{fl(h.units[u].x), fl(h.units[u].y)} : k.at == 'T' ? n.t : n.c;
+            if (!k.only.empty() && (n.caster <= 0 || h.vm.cstr(h.units[n.caster].type) != k.only)) continue;
+            if (!k.sound.empty()) h.hearAt(k.sound, at.x, at.y);
+            spark(h, k.look, at.x, at.y, is ? (float)(h.battle->st(u).def->height + fl(h.units[u].h)) : 0.f, is ? (float)fl(h.units[u].face) : 270.f, u, n.player, size(h, k, u), k.spot);
         }
     };
     h.battle->onBehavior = [this, p](int u, int32_t b, bool on) {
@@ -77,7 +107,7 @@ void SceneMaker::listen(Host &h) {
         auto l = links.find("B:" + h.vm.cstr(b) + (on ? ":On" : ":Off"));
         if (l == links.end() || u <= 0 || u >= (int)h.units.size()) return;
         double x = fl(h.units[u].x), y = fl(h.units[u].y);
-        for (auto &k : l->second) if (k.only.empty() || k.only == h.vm.cstr(h.units[u].type)) { if (!k.sound.empty()) h.hearAt(k.sound, x, y); if (!on) spark(h, k.look, x, y, 0, 270, u, h.units[u].owner); }
+        for (auto &k : l->second) if (k.only.empty() || k.only == h.vm.cstr(h.units[u].type)) { if (!k.sound.empty()) h.hearAt(k.sound, x, y); if ((on && k.once) || (!on && h.units[u].alive)) spark(h, k.look, x, y, (float)(h.battle->st(u).def->height + fl(h.units[u].h)), 270, u, h.units[u].owner, size(h, k, u), k.spot); }
     };
 }
 std::shared_ptr<Scene> SceneMaker::make(Host &h) {
@@ -107,7 +137,7 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         u.id = i; u.look = look(q.type); u.owner = q.owner; u.team = q.color >= 0 ? q.color : q.owner;
         u.x = (float)fl(q.x); u.y = (float)fl(q.y); u.face = (float)fl(q.face); u.scale = (float)z.scale;
         u.h = (float)(z.def->height + fl(q.h)); u.radius = (float)z.def->radius; u.air = z.def->air;
-        u.selected = q.selected >> h.human & 1; u.noDraw = z.m.has("NoDraw");
+        u.selected = q.selected >> h.human & 1; u.noDraw = z.m.has("NoDraw"); u.safe = z.def->invulnerable || q.stateOn.count(8);
         if (dead) {
             u.anim = 'd'; u.age = (float)(h.now - q.goneAt);
             auto d = deaths.find(h.vm.cstr(q.type));
@@ -132,8 +162,9 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         if (!dead && hypot(u.x - s.cx, u.y - s.cy) < 40) for (auto &e : q.beh) {
             auto c = auras.find(e.first);
             if (c == auras.end()) { auto l = links.find("B:" + h.vm.cstr(e.first) + ":On"); c = auras.emplace(e.first, l == links.end() ? nullptr : &l->second).first; }
-            if (c->second) for (auto &k : *c->second) if (k.look >= 0 && (k.only.empty() || k.only == h.vm.cstr(q.type))) {
+            if (c->second) for (auto &k : *c->second) if (k.look >= 0 && !k.once && (k.only.empty() || k.only == h.vm.cstr(q.type))) {
                 SThing t;
+                t.scale = size(h, k, i); t.spot = k.spot;
                 t.id = (int64_t)i << 32 | (uint32_t)(e.first << 4) | (uint32_t)(&k - c->second->data() & 15); t.look = k.look; t.unit = i; t.x = u.x; t.y = u.y; t.h = u.h; t.face = u.face; t.team = u.team; t.age = (float)(h.now % 100000000);
                 s.things.push_back(t);
             }
@@ -243,5 +274,55 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         s.tags.push_back(t);
     }
     for (auto &m : h.msgs) if (h.now - m.at < 15000) s.msgs.push_back(m);
+    auto list = [&](const char *name, int *to) { auto v = h.vm.globalAt.find(name); if (v != h.vm.globalAt.end()) for (int p = 1; p < 9; p++) to[p] = h.vm.mem[v->second + p]; };      // the script's own lists
+    list("gv_playerHP", s.life); list("gv_e78EA9E5AEB6E69C80E7BB88E5908DE6ACA1", s.place);
+    s.ended = h.ended;
+    if (enlarge) widen(s);
     return sp;
+}
+// The map's buttons are made for a monitor and a mouse. On a small screen what sits in a corner grows out of that corner, the card and the windows grow where they are.
+void SceneMaker::widen(Scene &s) const {
+    const float W = 1200 * 16 / 9.f, H = 1200;
+    struct Box { int owner, unit; float l = 1e9f, t = 1e9f, r = -1e9f, b = -1e9f; int buttons = 0, zone = 0; };
+    std::vector<Box> d;                                        // the parts of a dialog follow one another
+    for (auto &u : s.ui) {
+        if (d.empty() || d.back().owner != u.owner) { d.push_back({}); d.back().owner = u.owner; d.back().unit = u.unit; }
+        if (!u.unit && (u.x + u.w <= 0 || u.y + u.h <= 0 || u.x >= W || u.y >= H)) continue;
+        Box &x = d.back();
+        x.l = std::min(x.l, u.x); x.t = std::min(x.t, u.y); x.r = std::max(x.r, u.x + u.w); x.b = std::max(x.b, u.y + u.h);
+        x.buttons += u.type >= 3 && u.type <= 6;
+    }
+    Box m;                                                     // the windows in the middle, together
+    for (auto &x : d) {
+        if (x.unit || x.l > x.r) continue;
+        float cx = (x.l + x.r) / 2 / W, cy = (x.t + x.b) / 2 / H;
+        bool large = x.r - x.l > W * .55f || x.b - x.t > H * .45f;
+        x.zone = large ? 5 : (cy < .25f ? 0 : cy > .6f ? 6 : 3) + (cx < .33f ? 1 : cx > .67f ? 3 : 2);
+        if (x.zone == 5 && x.buttons) { m.l = std::min(m.l, x.l); m.t = std::min(m.t, x.t); m.r = std::max(m.r, x.r); m.b = std::max(m.b, x.b); }
+    }
+    const float mk = m.l < m.r ? std::max(1.f, std::min(1.35f, std::min(W * .97f / (m.r - m.l), H * .97f / (m.b - m.t)))) : 1;
+    const float mx = (m.l + m.r) / 2, my = (m.t + m.b) / 2, mw = (m.r - m.l) / 2 * mk, mh = (m.b - m.t) / 2 * mk;
+    const float tx = std::min(std::max(mx, mw + 8), W - mw - 8), ty = std::min(std::max(my, mh + 8), H - mh - 8);
+    size_t at = 0;
+    for (auto &u : s.ui) {
+        while (at < d.size() && d[at].owner != u.owner) at++;
+        if (at == d.size()) break;
+        const Box &x = d[at];
+        float k = 1, ax = 0, ay = 0, bx, by;                   // grows by k; the point a comes to lie at b
+        switch (x.zone) {
+            case 1: k = 1.3f; break;
+            case 2: k = 1.2f; ax = W / 2; break;
+            case 3: k = 1.25f; ax = W; break;
+            case 7: k = 1.3f; ay = H; break;
+            case 9: k = 1.25f; ax = W; ay = H; break;
+            case 0: if (x.unit && x.buttons > 1 && x.r - x.l >= 300) k = 1.45f; break;
+        }
+        bx = ax; by = ay;
+        if (x.zone && mk > 1 && x.zone != 1 && x.zone != 2 && x.zone != 3) {
+            float cx = (x.l + x.r) / 2, cy = (x.t + x.b) / 2;
+            if (cx > m.l && cx < m.r && cy > m.t && cy < m.b) { k = mk; ax = mx; ay = my; bx = tx; by = ty; }
+        }
+        if (k == 1 && ax == bx) continue;
+        u.x = bx + (u.x - ax) * k; u.y = by + (u.y - ay) * k; u.w *= k; u.h *= k; u.zoom = k;
+    }
 }

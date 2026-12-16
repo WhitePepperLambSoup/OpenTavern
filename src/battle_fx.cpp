@@ -1249,8 +1249,13 @@ void Battle::strike(int u, double amount, const std::string &kind, const std::st
             x = &h.units[u];
         }
     }
+    static const char *ways[] = {"Normal", "Remove", "Blast", "Disintegrate", "Eat", "Electrocute", "Eviscerate", "Fire", "Freeze", "Impact", "Morph", "Reincarnation", "Silentkill", "Squish", "Timeout", "Unlink"};
+    auto kindOf = [&] { const std::string &w = str("effect", eff, "Death", "Normal"); for (int i = 1; i < 16; i++) if (w == ways[i]) return i; return 0; };
+    const bool plain = sure && num("effect", eff, "Amount") <= 0;  // ends a unit without being a blow: the game counts no damage for it
     auto tell = [&](double done, bool dies) {
+        if (plain) done = tried = 0;
         Ctx c;
+        c.how = dies ? kindOf() : 0;
         c.unit = u; c.unit2 = n.caster; c.player = h.units[u].owner; c.dmgPlayer = n.player; c.effect = h.vm.str(eff); c.amount = fx(done); c.attempted = fx(tried); c.death = dies;
         int kindNo = kind == "Spell" ? 0 : kind == "Melee" ? 1 : kind == "Ranged" ? 2 : kind == "Splash" ? 3 : -1;
         h.fire(E_DAMAGED, c, [&](const Reg &r) { return (!r.unit || r.unit == u) && (r.a < 0 || r.a == kindNo) && (r.b == 0 || (r.b == 1) == dies) && (!r.s || h.vm.cstr(r.s).empty() || r.s == c.effect); });
@@ -1292,7 +1297,7 @@ void Battle::strike(int u, double amount, const std::string &kind, const std::st
         auto last = us[u].m.death;
         Node k = here(nullptr, u);
         k.up = std::make_shared<Node>(n);
-        h.killUnit(u, n.caster, false);
+        h.killUnit(u, n.caster, false, kindOf());
         for (auto &e : last) if (e.second >= 1 || rnd() <= e.second) run(e.first, k);
     }
 }

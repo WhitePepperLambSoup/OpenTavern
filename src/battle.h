@@ -174,6 +174,7 @@ struct Battle {
 
     std::function<void(const std::string &effect, const Node &n, bool over)> onEffect;         // for looks and sounds
     std::function<void(int unit, int32_t behavior, bool on)> onBehavior;
+    std::function<void(const std::string &abil, const char *stage, const Node &n)> onAbil;       // Prep, Cast, Channel
     explicit Battle(Host &host);
     double t() const { return h.now / 1000.0; }
     double tune(const char *k, double d) const { if (knob.empty()) return d; auto i = knob.find(k); return i == knob.end() ? d : i->second; }
