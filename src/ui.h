@@ -74,12 +74,8 @@ private:
     void nine(unsigned t, float x, float y, float w, float h, float corner, uint32_t argb, float v0 = 0, float v1 = 1);
     void cap(unsigned t, float x, float y, float w, float h, uint32_t argb, float v0, float v1, float grey = 0, int blend = 0);
     void bars(const Scene &s);
-    void armies(const Scene &s);
     void finish(const Scene &s, float mx, float my, bool pointer);
     void choice(const char *name, int code, float x, float y, float w, float h, float mx, float my, bool pointer);
-    struct Side { int owner = 0; float now = 0, most = 0; } side[2];         // the two armies in sight: life left, and the most it was
-    int64_t bothAt = 0;
-    float sideX = 0, sideY = 0;
     void messages(const Scene &s);
     void list(const SUi &u, float mx, float my, bool pointer);
     void grow(const Scene &s);

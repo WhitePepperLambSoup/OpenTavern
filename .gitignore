@@ -61,3 +61,8 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+# the screenshots of the first page
+!docs/heroes.jpg
+!docs/tavern.jpg
+!docs/armies.jpg
+!docs/battle.jpg

@@ -6,7 +6,9 @@ StarCraft II, its name and trademarks, and its art, models, sounds, texts, scrip
 
 The design and content of the arcade map 星际酒馆 belong to its author(s) and/or Blizzard Entertainment, according to Blizzard's policy for custom games.
 
-None of this material is part of this repository. Names of functions, cards, units and data entries appear in the code where it has to refer to them, and the map is named only to say what the program is compatible with.
+The screenshots in `docs` show the program at work with art of the game and the map. They are there only to show what the project does, are not covered by the licence of this repository, and will be taken down if a rights holder asks for it.
+
+Nothing else of this material is part of this repository. Names of functions, cards, units and data entries appear in the code where it has to refer to them, and the map is named only to say what the program is compatible with.
 
 The licence in [LICENSE](LICENSE) covers the code in this repository and nothing else. It does not cover files made on your PC from your own copy of the game and the map (`work/`, `tavern.pak`, `tavern.rules`); they contain material of the rights holders above. Keep them to yourself.
 

@@ -9,7 +9,7 @@ struct SUnit {
     float x = 0, y = 0, h = 0, face = 0, scale = 1, radius = .5f, age = 0;    // age: ms since the animation began
     char anim = 's';                                                            // s stand, w walk, a attack, d death
     float life = 0, lifeMax = 0, shield = 0, shieldMax = 0, energy = 0, energyMax = 0;
-    bool selected = false, air = false, flash = false, noDraw = false, safe = false;      // safe: cannot be hurt
+    bool selected = false, air = false, flash = false, noDraw = false;
     float alpha = 1, tint[3] = {1, 1, 1};
     uint32_t rgb = 0;                                                           // team colour as a colour, 0 = by player
     std::string act;                                                            // an animation the script asked for

@@ -137,7 +137,7 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         u.id = i; u.look = look(q.type); u.owner = q.owner; u.team = q.color >= 0 ? q.color : q.owner;
         u.x = (float)fl(q.x); u.y = (float)fl(q.y); u.face = (float)fl(q.face); u.scale = (float)z.scale;
         u.h = (float)(z.def->height + fl(q.h)); u.radius = (float)z.def->radius; u.air = z.def->air;
-        u.selected = q.selected >> h.human & 1; u.noDraw = z.m.has("NoDraw"); u.safe = z.def->invulnerable || q.stateOn.count(8);
+        u.selected = q.selected >> h.human & 1; u.noDraw = z.m.has("NoDraw");
         if (dead) {
             u.anim = 'd'; u.age = (float)(h.now - q.goneAt);
             auto d = deaths.find(h.vm.cstr(q.type));

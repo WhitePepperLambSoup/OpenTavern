@@ -2,12 +2,12 @@
 
 ## Unreleased
 
+- Screenshots on the first page.
 - `demo/`: an example with made-up units and script, which checks a build without any game files.
 - A workflow that builds the parts without graphics on Linux and runs the example.
 
 From the first match on a real Switch (these changes have been run on the PC and in the simulator so far, not yet on the console):
 
-- Life bars are always shown during a fight. A bar at the top compares the life left in both armies, and every player's life is shown as a number.
 - An end page with the ranking, and another match without leaving the program. A match can also be restarted from the keys page.
 - Larger cards and buttons; a tap slightly beside a button or a unit still counts.
 - Effects attached to units follow the size rules of the data files. Several were drawn far too large.

@@ -4,9 +4,16 @@
 
 OpenTavern is a runtime, written from scratch, for one StarCraft II arcade map: it is compatible with 星际酒馆 and plays the copy of the map that is on your own PC, in a window on Windows or on a Nintendo Switch that runs homebrew. It has a compiler and virtual machine for the map's Galaxy script, the host functions the script calls, a battle simulation driven by the game's data files, an OpenGL renderer, sound, and controls for mouse, touch and gamepad.
 
+| | |
+|---|---|
+| ![Choosing a hero](docs/heroes.jpg) | ![A card in the tavern](docs/tavern.jpg) |
+| ![Two armies before a fight](docs/armies.jpg) | ![A late fight](docs/battle.jpg) |
+
+Screenshots of the PC version at the resolution of the Switch, 1280x720. The art in them comes from the game and the map and belongs to its owners, see [NOTICE.md](NOTICE.md).
+
 This is a non-commercial hobby project. It is not affiliated with, endorsed by or supported by Blizzard Entertainment, the authors of the map, or Nintendo.
 
-- **No game content is included.** There are no models, pictures, sounds, texts, data tables, scripts or map files in this repository, and none in its releases. You need your own lawful copy of StarCraft II and of the map. Everything is read from there, on your PC, and stays with you: do not pass on the files the tools create.
+- **No game content is included.** Apart from the four screenshots above, there are no models, pictures, sounds, texts, data tables, scripts or map files in this repository, and none in its releases. You need your own lawful copy of StarCraft II and of the map. Everything is read from there, on your PC, and stays with you: do not pass on the files the tools create.
 - The code was written independently and contains no code or assets of Blizzard or of the map's authors. It does refer to functions, cards, units and data entries by name where it has to. The owner of this project read the map's script and the game's data files and compared the behaviour with their own replays.
 - The program does not connect to Battle.net and does not bypass any Battle.net login or licence check.
 

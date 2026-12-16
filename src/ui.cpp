@@ -341,10 +341,9 @@ bool Ui::tipAt(float x, float y) const {
 }
 void Ui::bars(const Scene &s) {
     float px = H / 1080.0f;
-    const bool war = side[0].owner && side[1].owner;
     for (auto &u : r->units()) {
         if (u.anim == 'd' || u.look < 0 || u.noDraw || u.lifeMax <= 0 || u.owner <= 0 || u.owner >= 15) continue;
-        if (!u.selected && (!war || u.safe) && u.life >= u.lifeMax - .5f && u.shield >= u.shieldMax - .5f) continue;      // in a fight everybody shows what they have left
+        if (!u.selected && u.life >= u.lifeMax - .5f && u.shield >= u.shieldMax - .5f) continue;
         float x, y, w = std::min(130.f * px, std::max(34.f * px, u.radius * 2.3f * r->perUnit())), hh = 7 * px;
         if (!r->project(u.x, u.y, r->height(u.x, u.y) + u.h + r->bodyHeight(u) + .25f, x, y) || x < -w || x > W + w || y < -20 || y > H + 20) continue;
         x -= w / 2; y -= hh * 2;
@@ -352,7 +351,7 @@ void Ui::bars(const Scene &s) {
             part = std::min(1.f, std::max(0.f, part));
             rect(x - px, y - px, w + 2 * px, hh, 0xE0000000);
             rect(x, y, w * part, hh - 2 * px, c);
-            int n = std::max(2, (int)(w / ((small() ? 16 : 9) * px)));
+            int n = std::max(2, (int)(w / (9 * px)));
             for (int i = 1; i < n; i++) rect(x + w * i / n, y, std::max(1.f, px), hh - 2 * px, 0xC0000000);
             y += hh - px;
         };
@@ -360,45 +359,6 @@ void Ui::bars(const Scene &s) {
         float q = u.life / u.lifeMax;
         bar(q, q > .66f ? 0xFF18C818 : q > .33f ? 0xFFE8D020 : 0xFFE02818);
         if (u.selected && u.energyMax > 0) bar(u.energy / u.energyMax, 0xFFB048E0);
-    }
-}
-// The two armies in sight, and what is left of them: a bar for each under the faces at the top, both to the same measure.
-void Ui::armies(const Scene &s) {
-    float sum[16] = {}, mid[16] = {};
-    int count[16] = {};
-    if (s.world && s.fade < .5f) for (auto &u : r->units()) {
-        if (u.anim == 'd' || u.look < 0 || u.safe || u.lifeMax <= 0 || u.owner <= 0 || u.owner >= 15 || hypotf(u.x - s.cx, u.y - s.cy) > 32) continue;
-        sum[u.owner] += u.life + u.shield; mid[u.owner] += u.x; count[u.owner]++;
-    }
-    int a = 0, b = 0;                                                     // the two largest
-    for (int p = 1; p < 15; p++) if (sum[p] > 0) { if (!a || sum[p] > sum[a]) { b = a; a = p; } else if (!b || sum[p] > sum[b]) b = p; }
-    auto in = [&](int p) { return !p || p == side[0].owner || p == side[1].owner; };
-    if (a && b && (!in(a) || !in(b) || !side[0].owner)) {                  // another fight
-        if (mid[a] / count[a] > mid[b] / count[b]) std::swap(a, b);
-        side[0] = {a, 0, 0}; side[1] = {b, 0, 0};
-    } else if (a && b) bothAt = s.t;
-    else if (!in(a) || (!a && !b) || s.t < bothAt || s.t - bothAt > 6000) { side[0] = side[1] = {}; bothAt = s.t; }
-    if (a && b) bothAt = s.t;
-    for (auto &u : s.ui) if (u.type == 2 && u.y < 60 && u.image.find("ui_avatar_frame") != std::string::npos) {      // the faces say who is on which side
-        size_t n = u.tip.find("电脑 ");
-        int p = n != std::string::npos ? atoi(u.tip.c_str() + n + strlen("电脑 ")) : u.tip.find(">玩家<") != std::string::npos ? s.human : 0, at = u.x + u.w / 2 > W / S / 2;
-        if (p && side[1 - at].owner == p) std::swap(side[0], side[1]);
-    }
-    for (auto &q : side) { q.now = sum[q.owner]; q.most = std::max(q.most, q.now); }
-    if (!side[0].owner) return;
-    const float k = small() ? 1.2f : 1, full = std::max(1.f, std::max(side[0].most, side[1].most)), w = 190 * k * S, h = 13 * k * S, y = 86 * k * S, c = W / 2.f;
-    const Style &f = style("triggercontrollabel");
-    for (int i = 0; i < 2; i++) {
-        float x = i ? c + 5 * S : c - 5 * S - w, part = w * std::min(1.f, side[i].now / full);
-        bool mine = side[i].owner == s.human, other = side[1 - i].owner == s.human;
-        uint32_t col = mine ? 0xFF28C838 : other ? 0xFFE03828 : i ? 0xFFF09020 : 0xFF3890F0;
-        rect(x - 2 * S, y - 2 * S, w + 4 * S, h + 4 * S, 0xD0000000);
-        rect(i ? x : x + w - part, y, part, h, col);
-        Style st = f;
-        st.h = i ? 'l' : 'r'; st.v = 't'; st.px = 24; st.outline = 2; st.flags |= 1;
-        static Style keep[2];
-        keep[i] = st;
-        text(std::to_string((int)(side[i].now + .5f)), keep[i], 0xFFFFFFFF, x, y + h + 2 * S, w, 30 * k * S, 1, 24 * k * S);
     }
 }
 // Parts without a style of their own get the one the game's dialog templates name.
@@ -499,7 +459,6 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
     boxes.clear();
     cross = 0; quit = watch = false;
     if (s.world) bars(s);
-    armies(s);
     if (s.fade > .002f) rect(0, 0, (float)W, (float)H, fade(0xFF000000, s.fade));          // the world goes dark, the map's dialogs stay readable on it
     const SUi *under = nullptr;
     struct Nudge { int owner; float dx, dy; };
@@ -530,13 +489,6 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
     if (open || menu || ending) under = nullptr;
     grow(s);
     const SUi *shown = nullptr;
-    auto life = [&](const SUi &u) {                                                       // the life of every player as a number: the bar in the picture is a few pixels high
-        const float full = u.h / u.zoom, edge = full > 125 ? 13.f : 11.f;                // the map draws the bar this much wider than the life is
-        const int life = (int)((u.w / u.zoom - edge) / (full - 2 * edge) * 100 + .5f);
-        static Style n;
-        n = style("triggercontrollabel"); n.h = 'c'; n.v = 't'; n.outline = 2; n.flags |= 1;
-        text(std::to_string(life), n, life > 66 ? 0xFF50F060 : life > 33 ? 0xFFFFE040 : 0xFFFF6050, u.x * S, (u.y + u.h * .97f) * S, u.h * S, 40 * S, u.alpha, 27 * S * u.zoom);
-    };
     int hov = under ? under->control : 0;
     if (hov != hoverId) { hoverId = hov; hoverAt = ms; }
     for (auto &u : s.ui) {
@@ -584,7 +536,6 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
             auto g = grown.find(std::to_string(u.owner) + " " + u.style);
             text(marked(u.text), st, u.type == 2 ? 0 : tc, x, y, bw, bh, a, st.px * S * u.zoom * (g == grown.end() ? 1 : g->second));
         }
-        if (u.type == 2 && bh > 20 * S && u.image.find("ui_avatar_health_bar_2_") != std::string::npos) life(u);
     }
     static const Style note;
     for (auto &t : s.tags) { float x, y; if (s.world && r->project(t.x, t.y, r->height(t.x, t.y) + t.h + 1, x, y)) { Style st = note; st.h = 'c'; static Style keep; keep = st; text(t.text, keep, 0, x - 200 * S, y - 16 * S, 400 * S, 32 * S, 1, 26 * S); } }
@@ -691,16 +642,14 @@ void Ui::finish(const Scene &s, float mx, float my, bool pointer) {
     rect(x - 3 * S, y - 3 * S, w + 6 * S, h + 6 * S, 0xFF2A78C0);
     rect(x, y, w, h, 0xF4081420);
     text(s.ended == 1 || mine == 1 ? "胜利！" : mine ? "第 " + std::to_string(mine) + " 名" : "本局结束", head, s.ended == 1 || mine == 1 ? 0xFFFFD850 : 0xFFFFFFFF, x, y + 20 * S, w, 100 * S, 1, 76 * S);
+    const bool more = who.size() > 1 && s.life[who[1]] > 0;                                // others play on
     for (size_t i = 0; i < who.size(); i++) {
-        const int p = who[i], life = std::max(0, s.life[p]);
-        const float ry = y + 130 * S + row * i, full = 480 * S, bx = x + 500 * S;
+        const int p = who[i];
+        const float ry = y + 130 * S + row * i;
         if (p == s.human) rect(x + 14 * S, ry, w - 28 * S, row - 4 * S, 0x6030A0FF);
         text(std::to_string(i + 1), right, 0xFFA0C8E8, x + 20 * S, ry, 70 * S, row - 4 * S, 1, 42 * S);
         text(p == s.human ? "玩家" : "电脑 " + std::to_string(p), left, p == s.human ? 0xFFFFFFFF : 0xFFD0D8E0, x + 130 * S, ry, 330 * S, row - 4 * S, 1, 42 * S);
-        if (!life) { text("出局", left, 0xFF8090A0, bx, ry, 300 * S, row - 4 * S, 1, 36 * S); continue; }
-        rect(bx, ry + 20 * S, full, row - 44 * S, 0xFF203040);
-        rect(bx, ry + 20 * S, full * std::min(1.f, life / 100.f), row - 44 * S, life > 66 ? 0xFF28C838 : life > 33 ? 0xFFE8C820 : 0xFFE03828);
-        text(std::to_string(life), right, 0xFFFFFFFF, bx + full, ry, 110 * S, row - 4 * S, 1, 42 * S);
+        text(s.life[p] <= 0 ? "出局" : more ? "仍在比赛" : "", left, s.life[p] > 0 ? 0xFF50F060 : 0xFF8090A0, x + 800 * S, ry, 340 * S, row - 4 * S, 1, 36 * S);
     }
     const float bw = (w - 100 * S) / 3, by = y + h - 140 * S;
     choice("再来一局", AGAIN, x + 30 * S, by, bw, 110 * S, mx, my, pointer);
