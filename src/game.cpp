@@ -1,0 +1,224 @@
+#include "game.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+
+double nowMs() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// ---------------------------------------------------------------- simulation
+bool Game::loadNow(const std::string &work, const std::string &src) {
+    std::vector<std::string> roots, data;
+#include "paths.inc"
+    bool one = src.empty();                                       // no script folder given: everything comes from one file
+    if (one ? !h.loadRules(work + "/tavern.rules") : !h.load(roots, data, work + "/map")) { error = h.vm.errors.empty() ? "map files not found in " + work : h.vm.errors[0]; return false; }
+    h.onScreen = [](int, const std::string &, float &x, float &y) { x = y = 0; return true; };      // carried dialogs stay relative here; drawing adds the unit's place
+    if (looksReady) maker.listen(h);
+    h.begin();
+    return true;
+}
+void Game::publish() {
+    auto s = maker.make(h);
+    s->real = nowMs();
+    sound.listen(s->cx, s->cy, s->dist);
+    for (auto &c : h.cues) sound.cue(c);
+    h.cues.clear();
+    std::lock_guard<std::mutex> l(m);
+    a = b ? b : s;
+    b = s;
+}
+void Game::commands() {
+    std::vector<std::function<void(Host &)>> l;
+    { std::lock_guard<std::mutex> q(m); l.swap(todo); }
+    for (auto &f : l) f(h);
+}
+// On a small screen nobody wants to steer the view during a fight: the map has a button for that, pressed once for the player.
+void Game::camera() {
+    if (!autoCamera || h.now / 62 % 16) return;
+    auto at = [&](const char *name) { auto v = h.vm.globalAt.find(name); return v == h.vm.globalAt.end() ? -1 : v->second; };      // the script's own names: the button, and whether the view follows
+    int button = at("gv_e5B7A6E4B88AE8A792E58A9FE883BDE5AFB9E8AF9DE6A186E9959CE5A4B4E8B79FE99A8FE68C89E992AE"), on = at("gv_e78EA9E5AEB6E9959CE5A4B4E6ADA3E59CA8E8B79FE99A8F");
+    if (button < 0 || on < 0) { autoCamera = false; if (note) note("no automatic battle camera in this version of the map"); return; }
+    if (h.vm.mem[on + h.human]) { autoCamera = false; if (note) note("automatic battle camera switched on"); return; }
+    h.click(h.vm.mem[button]);                                  // does nothing as long as the button is not on the screen
+}
+void Game::stepNow(int ms) { for (; ms > 0; ms -= 62) { commands(); camera(); h.advance(62); publish(); } }
+void Game::start(const std::string &work, const std::string &src) {
+    th.start([this, work, src] {
+        double t = nowMs();
+        if (!loadNow(work, src)) { failed = true; return; }
+        if (note) note("map loaded in " + std::to_string((int)(nowMs() - t)) + " ms");
+        while (!looksReady && !quit) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        maker.listen(h);
+        loop();
+    }, 1, 0x1000000);
+    if (!th.joinable()) { error = "no thread for the game"; failed = true; }
+}
+void Game::loop() {
+    double last = nowMs(), owed = 0, worst = 0, noted = last;
+    running = true;
+    while (!quit) {
+        double n = nowMs();
+        owed += (n - last) * speed;
+        last = n;
+        behind = (int)owed;
+        if (owed < 62) { std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, std::min(8, (int)(62 - owed))))); continue; }
+        if (owed > 400) owed = 400;                             // after a long script burst the game goes on, it does not race to catch up
+        commands();
+        camera();
+        h.advance(62);
+        owed -= 62;
+        publish();
+        worst = std::max(worst, nowMs() - n);
+        if (n - noted > 30000) { if (note) note("game second " + std::to_string(h.now / 1000) + ": slowest step " + std::to_string((int)worst) + " ms; " + h.stats); noted = n; worst = 0; }
+    }
+}
+void Game::stop() { quit = true; if (th.joinable()) th.join(); sound.stop(); }
+
+// ---------------------------------------------------------------- front end
+bool Front::init(const std::string &file, GetProc gp, std::string &err, const std::function<void(float)> &progress) {
+    if (!glStart(gp, err)) return false;
+    if (!pak.open(file)) { err = "cannot read " + file; return false; }
+    if (!ui.init(pak, r, err)) return false;
+    if (!r.init(pak, g.maker, err, progress)) return false;
+    g.maker.load([this](const char *n) { return pak.text(n); });
+    if (!g.sound.init(file) && g.note) g.note("no sounds in the pack");
+    g.looksReady = true;
+    return true;
+}
+void Front::pan(const Scene &s, float dx, float dy) {
+    if (s.locked || (!dx && !dy)) return;
+    if (!own) { ox = cam.x; oy = cam.y; own = true; }
+    ox += dx; oy += dy;
+    if (s.bounded) { ox = std::min(std::max(ox, s.bound[0]), s.bound[2]); oy = std::min(std::max(oy, s.bound[1]), s.bound[3]); }
+    ownAt = nowMs();
+    float x = ox, y = oy;
+    g.post([x, y](Host &h) { h.scroll(x - h.view.x.v, y - h.view.y.v); });
+}
+void Front::press(float x, float y, bool second) {
+    int c = ui.hit(x, y);
+    if (ui.menu) {                                              // the port's own page
+        ui.menu = false;
+        g.sound.play("UI_ActionButtonSelect");
+        if (int n = c > Ui::PAGE ? c - Ui::PAGE : 0) g.post([n](Host &h) { h.key(n, true); h.key(n, false); });
+        return;
+    }
+    if (int o = ui.open) {                                      // an entry of the open list, or anywhere else to close it
+        ui.open = 0;
+        g.sound.play(c < 0 ? "UI_DropdownListSelect" : "UI_DropdownClose");
+        if (c < 0) g.post([o, c](Host &h) { h.choose(o, -c); });
+        return;
+    }
+    if (c) {
+        if (second) return;
+        if (c == Ui::PAGE) { ui.menu = true; return; }
+        if (c > Ui::PAGE) { int n = c - Ui::PAGE; g.post([n](Host &h) { h.key(n, true); h.key(n, false); }); return; }
+        if (ui.typeOf(c) == 6) { ui.open = c; g.sound.play("UI_DropdownSelect"); return; }
+        g.sound.play("UI_ActionButtonSelect"); g.post([c](Host &h) { h.click(c); });
+        return;
+    }
+    int u = r.pick(x, y);
+    if (!second) { Game *q = &g; g.post([u, q](Host &h) { h.selectUnit(u); q->maker.speak(h, u); }); return; }
+    float wx, wy;
+    if (!r.ground(x, y, wx, wy)) return;
+    g.post([u, wx, wy](Host &h) { h.smart(u, wx, wy); });
+}
+void Front::draw(const Scene &was, const Scene &is, float u, int W, int H) {
+    auto mix = [&](float a, float b) { return a + (b - a) * u; };
+    bool jump = hypotf(is.cx - was.cx, is.cy - was.cy) > 12;
+    cam.x = jump ? is.cx : mix(was.cx, is.cx); cam.y = jump ? is.cy : mix(was.cy, is.cy);
+    cam.dist = mix(was.dist, is.dist) * zoom; cam.pitch = mix(was.pitch, is.pitch); cam.yaw = mix(was.yaw, is.yaw); cam.fov = mix(was.fov, is.fov); cam.lift = mix(was.lift, is.lift);
+    if (own) {                                                  // the player's own scrolling shows at once, the simulation follows
+        if (is.locked || (nowMs() - ownAt > 250 && is.real > ownAt + 120)) own = false; else { cam.x = ox; cam.y = oy; }
+    }
+    r.frame(was, is, u, cam, W, H);
+    ui.draw(is, px, py, showPointer, W, H, nowMs(), cursor);
+    if (int o = ui.over(); o != hovered) {                      // the map makes some buttons move under the pointer
+        int was = hovered;
+        hovered = o;
+        g.post([was, o](Host &h) { h.click(was, 7); h.click(o, 6); });
+    }
+}
+// The cross goes from one button or card to the next.
+void Front::jump(int dir) {
+    float dx = dir == Input::LEFT ? -1.f : dir == Input::RIGHT ? 1.f : 0, dy = dir == Input::UP ? -1.f : dir == Input::DOWN ? 1.f : 0, best = 1e9f, bx = 0, by = 0;
+    auto look = [&](float x, float y) {
+        float a = (x - px) * dx + (y - py) * dy, c = fabsf((x - px) * dy) + fabsf((y - py) * dx);
+        if (a < 6 || c > a * 2.2f + 8) return;
+        float d = a + c * 2;
+        if (d < best) { best = d; bx = x; by = y; }
+    };
+    ui.each([&](float x, float y, float w, float h) { look(x + w / 2, y + h / 2); });
+    if (!ui.open && !ui.menu) for (auto &u : r.units()) {
+        if (u.anim == 'd' || u.look < 0) continue;
+        float x, y;
+        if (!r.project(u.x, u.y, r.height(u.x, u.y) + u.h + r.bodyHeight(u) * .5f, x, y) || x < 4 || y < 4 || x > wide - 4 || y > high - 4) continue;
+        if (r.pick(x, y) == u.id && !ui.hit(x, y)) look(x, y);
+    }
+    if (best < 1e9f) { px = bx; py = by; }
+}
+void Front::padKeys(int pad, double ms) {
+    static const std::pair<int, int> keys[] = {{Input::X, 17}, {Input::Y, 34}, {Input::ZL, 31}, {Input::ZR, 19}, {Input::R, 30}, {Input::L, 35}, {Input::MINUS, 15}, {Input::PLUS, 38}, {Input::B, 66}};
+    int fresh = pad & ~wasPad;
+    if (fresh & Input::LS) { ui.menu = !ui.menu; ui.open = 0; }
+    if (ui.menu || ui.open) { if (fresh & Input::B) { ui.menu = false; ui.open = 0; } fresh = 0; }
+    if (int c = fresh & Input::B ? ui.closer() : 0) { g.post([c](Host &h) { h.click(c); }); fresh &= ~Input::B; }        // a window with a cross closes
+    if (fresh & Input::B && ui.quits()) { g.post([](Host &h) { h.key(29, true); h.key(29, false); }); fresh &= ~Input::B; }          // 放弃 [Q]
+    if (ui.watches()) for (int b : {Input::L, Input::R}) if (fresh & b) { int n = b == Input::L ? 13 : 16; g.post([n](Host &h) { h.key(n, true); h.key(n, false); }); fresh &= ~b; }      // the one before, the next
+    for (auto &k : keys) if (fresh & k.first) { int n = k.second; g.post([n](Host &h) { h.key(n, true); h.key(n, false); }); }     // the map's own hotkeys
+    if (fresh & Input::B) g.post([](Host &h) { h.selectUnit(0); });
+    if (fresh & Input::RS) zoom = zoom > .9f ? .7f : 1;
+    const int cross = Input::LEFT | Input::RIGHT | Input::UP | Input::DOWN;
+    int now = pad & cross;
+    if (now && now != hold) { jump(now & -now); holdAt = ms + 260; }
+    else if (now && ms > holdAt) { jump(now & -now); holdAt = ms + 110; }
+    if (now) showPointer = cursor = true;
+    hold = now;
+    wasPad = pad;
+}
+void Front::frame(const Input &in, int W, int H, float dt) {
+    wide = (float)W; high = (float)H;
+    SceneP a, b;
+    if (!g.scenes(a, b)) return;
+    double ms = nowMs();
+    float k = cam.dist * dt * 1.1f;
+    pan(*b, in.rx * k, in.ry * k);
+    if (in.pad || in.lx || in.ly) ui.marks = true; else if (in.mouse || !in.touch.empty()) ui.marks = false;
+    padKeys(in.pad, nowMs());
+    if (in.wheel) zoom = std::min(1.5f, std::max(.45f, zoom * powf(.92f, in.wheel)));
+    if (in.mouse) { px = in.mx; py = in.my; showPointer = true; cursor = false; }
+    if (in.lx || in.ly) {                                       // the pad moves a pointer, faster the further the stick is pushed
+        float p = H * 1.35f * dt;
+        px = std::min(W - 1.f, std::max(0.f, px + in.lx * fabsf(in.lx) * p)); py = std::min(H - 1.f, std::max(0.f, py - in.ly * fabsf(in.ly) * p));
+        showPointer = cursor = true;
+    }
+    // touch: tap = click, hold = explanation or right button, one finger drags the view, two fingers zoom
+    if (!in.touch.empty()) {
+        cursor = false;
+        const Touch &t = in.touch[0];
+        if (!fingers) { sx = lastX = t.x; sy = lastY = t.y; downAt = ms; dragging = longDone = false; px = t.x; py = t.y; showPointer = true; ui.pressed = ui.hit(t.x, t.y); }
+        if (in.touch.size() >= 2) {
+            float d = hypotf(in.touch[0].x - in.touch[1].x, in.touch[0].y - in.touch[1].y);
+            if (fingers >= 2 && pinch > 10 && d > 10) zoom = std::min(1.5f, std::max(.45f, zoom * pinch / d));
+            pinch = d; dragging = true; ui.pressed = 0;
+        } else if (fingers >= 2) { lastX = t.x; lastY = t.y; }
+        else {
+            if (!dragging && hypotf(t.x - sx, t.y - sy) > H * .022f) { dragging = true; ui.pressed = 0; }
+            if (dragging) { float q = 1 / std::max(1.f, r.perUnit()); pan(*b, (lastX - t.x) * q, (t.y - lastY) * q / .83f); }
+            lastX = t.x; lastY = t.y;
+            if (!dragging && !longDone && ms - downAt > 480) { longDone = true; if (!ui.tipAt(t.x, t.y)) press(t.x, t.y, true); }
+        }
+        fingers = (int)in.touch.size();
+    } else if (fingers) {
+        if (!dragging && !longDone) press(lastX, lastY, false);
+        fingers = 0; ui.pressed = 0;
+        showPointer = false;
+    }
+    bool l = in.left || in.pad & Input::A, rr = in.right;
+    if (l && !wasL) ui.pressed = ui.hit(px, py);
+    if (!l && wasL) { press(px, py, false); ui.pressed = 0; }
+    if (rr && !wasR) press(px, py, true);
+    wasL = l; wasR = rr;
+    for (int key : in.keys) g.post([key](Host &h) { h.key(key, true); h.key(key, false); });
+    g.scenes(a, b);
+    float u = (float)((ms - b->real) / std::max(1.0f, 62.0f / g.speed));
+    draw(*a, *b, std::min(1.f, std::max(0.f, u)), W, H);
+}

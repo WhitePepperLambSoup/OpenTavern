@@ -1,0 +1,394 @@
+// Computer players that spend their money well. Replaces the map's own shopping routine; every purchase still goes
+// through the map's own functions, so computers pay the same prices and follow the same rules as people.
+native int EngineOption(int player, string key, int def);
+native int EngineWeight(text name, int def);
+native void EngineReport(string line);
+native string EngineName(text t);
+
+const int xai_board = gv__upper_limit_of_player_cards;
+const int xai_shop = gv__card_count_in_shop;
+const int xai_all = gv__card_count_in_shop_plus_saved_card_count_upper_limit;
+int[16] xai_steps;
+int[16] xai_round;
+int[16] xai_fresh;
+bool[16] xai_idle;
+string[16] xai_did;
+int[128] xai_wasCard;      // what stood on every place a round ago, and what it was worth then
+fixed[128] xai_was;
+fixed[128] xai_grows;      // what the card on that place gains in a round
+trigger xai_trigger = null;
+
+fixed xai_learned(text name, int p) {
+    fixed w = EngineWeight(name, 1000) / 1000.0;
+    int noise = EngineOption(p, "noise", 0);
+    if (EngineOption(p, "learned", 1) == 0) { w = 1.0; }
+    if (EngineOption(p, "learned", 1) > 1) { w = EngineWeight(StringToText(IntToString(EngineOption(p, "learned", 1)) + ":") + name, 1000) / 1000.0; }       // another set, for comparisons
+    if (noise > 0) { w = w * (1.0 + RandomFixed(-1.0, 1.0) * noise / 100.0); }
+    return w;
+}
+
+// How many ungolden copies of a card the player has already.
+int xai_copies(int p, int t) {
+    int i;
+    int n = 0;
+    for (i = 1; i <= xai_board; i += 1) {
+        if (gv_cards_of_players[p][i].lv_index == t && gv_cards_of_players[p][i].lv_evolved == false) { n += 1; }
+    }
+    for (i = xai_shop + 1; i <= xai_all; i += 1) {
+        if (gv_card_templates_of_players_in_shop[p][i] == t) { n += 1; }
+    }
+    return n;
+}
+
+// Cards of one race on the board.
+int xai_race(int p, int race) {
+    int i;
+    int n = 0;
+    for (i = 1; i <= xai_board; i += 1) {
+        if (gv_cards_of_players[p][i].lv_index != 0 && gv_cards_of_players[p][i].lv_race == race) { n += 1; }
+    }
+    return n;
+}
+
+fixed xai_fit(int p, int race) {
+    int n = xai_race(p, race);
+    return 1.0 + n * EngineOption(p, "race", 8) / 100.0;
+}
+
+// What a card on offer is worth to this player. Same scale as the map's own card value.
+fixed xai_worth(int p, int t) {
+    fixed v;
+    int c;
+    if (t <= 0) { return 0.0; }
+    if (gv_已设计的卡牌模板[t].lv_Identify == ge_卡牌识别符_支援牌) { return 0.0; }
+    if (gv_已设计的卡牌模板[t].lv_Identify == ge_卡牌识别符_辅助卡) {
+        if (gf_玩家上场卡牌数量(p) == 0) { return 0.0; }
+        v = EngineOption(p, "support", 250) + gv_已设计的卡牌模板[t].lv_star * EngineOption(p, "supportstar", 110);
+        return v * xai_learned(gv_已设计的卡牌模板[t].lv_name, p);
+    }
+    v = gf_获取商店卡牌总价值(p, gv_已设计的卡牌模板[t]);
+    v = v + gv_已设计的卡牌模板[t].lv_star * EngineOption(p, "star", 60);
+    v = v * xai_learned(gv_已设计的卡牌模板[t].lv_name, p) * xai_fit(p, gv_已设计的卡牌模板[t].lv_race);
+    c = xai_copies(p, t);
+    if (gf_此卡牌能否够凑成三连(gv_已设计的卡牌模板[t], p) == true) { v = v * 2.0 + EngineOption(p, "triple", 900); }
+    else if (c >= 2) { v = v * 1.6 + EngineOption(p, "triple", 900) / 2; }
+    else if (c == 1) { v = v * (1.0 + EngineOption(p, "pair", 30) / 100.0); }
+    return v;
+}
+
+// What a card that stands on the board is worth, with everything that has grown on it.
+fixed xai_stands(int p, int i) {
+    int t = gv_cards_of_players[p][i].lv_index;
+    fixed v;
+    if (t == 0) { return 0.0; }
+    v = gf_获取玩家指定上场卡牌总价值(p, i) + gv_cards_of_players[p][i].lv_star * EngineOption(p, "star", 60);
+    if (t > 0) { v = v * xai_learned(gv_cards_of_players[p][i].lv_name, p); }
+    v = v * xai_fit(p, gv_cards_of_players[p][i].lv_race);
+    v = v + gv_cards_of_players[p][i].lv_effects * EngineOption(p, "upgraded", 120);
+    if (xai_wasCard[p * 8 + i] == t) { v = v + xai_grows[p * 8 + i] * EngineOption(p, "grow", 0) / 100.0; }
+    if (gv_cards_of_players[p][i].lv_evolved == true) { v = v * 1.25; }
+    else if (t > 0) { if (xai_copies(p, t) >= 2) { v = v * (1.0 + EngineOption(p, "pair", 30) / 100.0); } }
+    return v;
+}
+
+// At the start of a shopping phase: which cards have grown since the last one.
+void xai_compare(int p) {
+    int i;
+    int k;
+    fixed v;
+    for (i = 1; i <= xai_board; i += 1) {
+        k = p * 8 + i;
+        v = 0.0;
+        xai_grows[k] = 0.0;
+        if (gv_cards_of_players[p][i].lv_index != 0) {
+            v = gf_获取玩家指定上场卡牌总价值(p, i);
+            if (gv_cards_of_players[p][i].lv_index == xai_wasCard[k] && v > xai_was[k]) { xai_grows[k] = v - xai_was[k]; }
+        }
+        xai_wasCard[k] = gv_cards_of_players[p][i].lv_index;
+        xai_was[k] = v;
+    }
+}
+
+int xai_weakest(int p) {
+    int i;
+    int best = 0;
+    fixed v;
+    fixed low = 0.0;
+    for (i = 1; i <= xai_board; i += 1) {
+        if (gv_cards_of_players[p][i].lv_index != 0) {
+            v = xai_stands(p, i);
+            if (best == 0 || v < low) { best = i; low = v; }
+        }
+    }
+    return best;
+}
+int xai_strongest(int p, bool upgradable) {
+    int i;
+    int best = 0;
+    fixed v;
+    fixed high = 0.0;
+    for (i = 1; i <= xai_board; i += 1) {
+        if (gv_cards_of_players[p][i].lv_index != 0) {
+            if (upgradable == false || gv_cards_of_players[p][i].lv_effects < gv_卡牌的升级数量的当前上限[p]) {
+                v = xai_stands(p, i);
+                if (best == 0 || v > high) { best = i; high = v; }
+            }
+        }
+    }
+    return best;
+}
+
+text xai_called(int p, int d, int i) {
+    int v = gv_所有选择对话框[p][d].lv_所有选项[i].lv_e580BC;
+    if (gv_所有选择对话框[p][d].lv_所有选项[i].lv_类型 == ge_选项类型_获得升级 && v > 0) { return gv_所有卡牌升级[v].lv_升级名称; }
+    return gv_所有选择对话框[p][d].lv_所有选项[i].lv_标题;
+}
+
+// One of several things is offered: cards, upgrades, rewards.
+void xai_choose(int p) {
+    int d = gv_当前有效的选择对话框索引[p];
+    int i;
+    int best = 1;
+    int kind;
+    fixed v;
+    fixed high = -1.0;
+    for (i = 1; i <= gv_所有选择对话框[p][d].lv_选项数量; i += 1) {
+        if (gv_所有选择对话框[p][d].lv_所有选项[i].lv_接受鼠标 == true) {
+            kind = gv_所有选择对话框[p][d].lv_所有选项[i].lv_类型;
+            if (kind == ge_选项类型_获得卡牌 || kind == ge_选项类型_卡牌仅起显示作用) { v = xai_worth(p, gv_所有选择对话框[p][d].lv_所有选项[i].lv_e580BC); }
+            else { v = 1000.0 * xai_learned(xai_called(p, d, i), p) + RandomFixed(0.0, EngineOption(p, "whim", 10)); }
+            if (v > high) { high = v; best = i; }
+        }
+    }
+    if (EngineOption(p, "report", 0) != 0) {
+        if (gv_所有选择对话框[p][d].lv_所有选项[best].lv_类型 != ge_选项类型_获得卡牌) { EngineReport("choice\t" + IntToString(gv_回合数) + "\t" + IntToString(p) + "\t" + EngineName(xai_called(p, d, best))); }
+    }
+    gf_选择对话框执行选择(p, d, best);
+}
+
+// A card wants to know where it goes: next to the best card, or onto it.
+void xai_place(int p) {
+    int s = xai_strongest(p, false);
+    int i;
+    int k;
+    for (k = 0; k <= xai_board; k += 1) {
+        i = s + k;
+        if (i >= 1 && i <= xai_board) { if (gv_选择场上位置按钮设定[p][i] != 0) { gf_ActSelectPosition(p, i); return; } }
+        i = s - k;
+        if (i >= 1 && i <= xai_board) { if (gv_选择场上位置按钮设定[p][i] != 0) { gf_ActSelectPosition(p, i); return; } }
+    }
+    gf_ActSelectPosition(p, 1);
+}
+
+void xai_buy(int p, int i) {
+    gv_玩家已选择的陈列商品[p] = i;
+    if (gf_选择的商品能否够凑成三连(p) == true) {
+        if (i > xai_shop) { gf_TryTrippleKeptCard(p); } else { gf_尝试三连商品(p); }
+    }
+    else if (i > xai_shop) { gf_暂存商品尝试进场(p); }
+    else { gf_尝试购买商品(p); }
+}
+
+// The round by which the next tavern level is wanted.
+int xai_when(int p, int level) {
+    if (level == 1) { return EngineOption(p, "l2", 2); }
+    if (level == 2) { return EngineOption(p, "l3", 5); }
+    if (level == 3) { return EngineOption(p, "l4", 7); }
+    if (level == 4) { return EngineOption(p, "l5", 9); }
+    return EngineOption(p, "l6", 11);
+}
+
+void xai_note(int p, string what);
+
+// One step of one player. False: nothing more to do in this round.
+bool xai_act(int p) {
+    int i;
+    int t;
+    int best = 0;
+    int weak;
+    int cards;
+    int money;
+    int kept = 0;
+    int level = gv_玩家的酒馆等级[p];
+    fixed v;
+    fixed high = 0.0;
+    fixed low;
+    bool full;
+
+    if (gv_选择场上位置中[p] == true) { xai_did[p] = "place"; xai_place(p); return true; }
+    if (gv_选择对话框[p] != c_invalidDialogId) {
+        if (DialogIsVisible(gv_选择对话框[p], p) == true) { xai_did[p] = "choose"; xai_choose(p); return true; }
+    }
+    cards = gf_玩家上场卡牌数量(p);
+    full = cards >= xai_board;
+    money = gv_玩家的晶体矿数[p];
+    low = 0.0;
+    weak = 0;
+    if (cards > 0) { weak = xai_weakest(p); low = xai_stands(p, weak); }
+
+    // stored cards first: they cost nothing any more
+    for (i = xai_shop + 1; i <= xai_all; i += 1) {
+        t = gv_card_templates_of_players_in_shop[p][i];
+        if (t != 0) {
+            kept += 1;
+            gv_玩家已选择的陈列商品[p] = i;
+            if (gv_已设计的卡牌模板[t].lv_Identify == ge_卡牌识别符_支援牌) { }                     // works from where it is
+            else if (gv_已设计的卡牌模板[t].lv_Identify == ge_卡牌识别符_辅助卡) {
+                if (cards > 0) { xai_did[p] = "use support"; gf_暂存商品尝试进场(p); return true; }
+            }
+            else if (gf_选择的商品能否够凑成三连(p) == true) { xai_did[p] = "triple stored"; gf_TryTrippleKeptCard(p); return true; }
+            else if (full == false) { xai_did[p] = "enter stored"; gf_暂存商品尝试进场(p); return true; }
+            else {
+                v = xai_worth(p, t);
+                if (v > low * 1.1) { xai_did[p] = "sell for stored"; gv_玩家已选择的卡牌[p] = weak; gf_尝试出售场上卡牌(p, gv_玩家已选择的卡牌[p], 1); return true; }
+                if (xai_copies(p, t) < 2 || kept >= 5) { xai_did[p] = "sell stored"; gf_尝试出售暂存卡牌(p); return true; }
+            }
+        }
+    }
+
+    // gas: upgrades for the best card
+    if (gv_玩家的瓦斯数[p] >= gv_玩家升级需要的瓦斯数[p] && cards > 0 && gv_回合数 >= EngineOption(p, "gasfrom", 1)) {
+        i = xai_strongest(p, true);
+        if (i > 0) {
+            gv_玩家已选择的卡牌[p] = i;
+            t = gv_玩家的瓦斯数[p];
+            gf_尝试升级卡牌(p);
+            if (gv_玩家的瓦斯数[p] < t) { xai_did[p] = "upgrade card"; return true; }
+        }
+    }
+
+    // the tavern
+    if (level < 6 && money >= gv_玩家的升级费用[p]) {
+        if (gv_回合数 >= xai_when(p, level) || (gv_玩家的升级费用[p] <= EngineOption(p, "cheap", 2))) {
+            t = level;
+            gf_尝试升级酒馆等级(p);
+            if (gv_玩家的酒馆等级[p] > t) { xai_did[p] = "upgrade tavern"; return true; }
+        }
+    }
+
+    // the best offer
+    for (i = 1; i <= xai_shop; i += 1) {
+        t = gv_card_templates_of_players_in_shop[p][i];
+        if (t != 0) {
+            v = xai_worth(p, t);
+            if (v > high) { high = v; best = i; }
+        }
+    }
+    if (best > 0) {
+        t = gv_card_templates_of_players_in_shop[p][best];
+        gv_玩家已选择的陈列商品[p] = best;
+        i = money;
+        if (money >= gv__每张卡价格) {
+            if (gf_选择的商品能否够凑成三连(p) == true || gv_已设计的卡牌模板[t].lv_Identify == ge_卡牌识别符_辅助卡) {
+                if (gf_选择的商品能否够凑成三连(p) == true || high >= EngineOption(p, "supportmin", 300)) {
+                    xai_buy(p, best);
+                    if (gv_玩家的晶体矿数[p] < i || gv_card_templates_of_players_in_shop[p][best] != t) { xai_did[p] = "buy " + EngineName(gv_已设计的卡牌模板[t].lv_name); return true; }
+                }
+            }
+            else if (full == false) {
+                if (cards < 3 || high >= low * EngineOption(p, "floor", 70) / 100.0) {
+                    xai_buy(p, best);
+                    if (gv_玩家的晶体矿数[p] < i || gv_card_templates_of_players_in_shop[p][best] != t) { xai_did[p] = "buy " + EngineName(gv_已设计的卡牌模板[t].lv_name); return true; }
+                }
+            }
+            else if (high > low * (1.0 + EngineOption(p, "swap", 20) / 100.0) + 50.0) {
+                xai_did[p] = "swap " + EngineName(gv_cards_of_players[p][weak].lv_name) + " for " + EngineName(gv_已设计的卡牌模板[t].lv_name);
+                gv_玩家已选择的卡牌[p] = weak;
+                gf_尝试出售场上卡牌(p, gv_玩家已选择的卡牌[p], 1);
+                return true;
+            }
+            else if (xai_copies(p, t) >= 1 && kept < 4 && gv_回合数 >= 6) {                     // a pair for later
+                gf_尝试暂存商品(p);
+                if (gv_玩家的晶体矿数[p] < i) { xai_did[p] = "store " + EngineName(gv_已设计的卡牌模板[t].lv_name); return true; }
+            }
+        }
+    }
+
+    // other goods
+    gf_更新指定玩家主动刷新陈列商品需要晶体矿数(p);
+    i = gv_玩家主动刷新陈列商品需要晶体矿数[p];
+    if ((money >= i + EngineOption(p, "keep", 0) || gv_玩家免费刷新次数[p] > 0) && xai_fresh[p] < 30 && gv_阻止玩家刷新[p] == false) {
+        // the last coin is better spent on next round's goods than on nothing, unless something here is worth waiting for
+        if (money - i >= gv__每张卡价格 || gv_玩家免费刷新次数[p] > 0 || high < low * EngineOption(p, "wait", 110) / 100.0) {
+            xai_did[p] = "refresh"; xai_fresh[p] += 1;
+            gf_尝试主动刷新商品(p, true);
+            return true;
+        }
+    }
+    if (best > 0 && gv_陈列商品被锁定[p] == false && (full == false || high > low * 1.25) && high >= low * EngineOption(p, "lock", 130) / 100.0) {
+        gv_陈列商品被锁定[p] = true;
+        gf_刷新锁定解锁显示效果(p);
+    }
+    return false;
+}
+
+void xai_note(int p, string what) {
+    if (EngineOption(p, "trace", 0) != 0) { EngineReport("act\t" + IntToString(gv_回合数) + "\t" + IntToString(p) + "\t" + what + "\tmoney " + IntToString(gv_玩家的晶体矿数[p]) + " gas " + IntToString(gv_玩家的瓦斯数[p]) + " level " + IntToString(gv_玩家的酒馆等级[p]) + " upgrade costs " + IntToString(gv_玩家的升级费用[p]) + " cards " + IntToString(gf_玩家上场卡牌数量(p)) + " stored " + IntToString(gf_暂存商品数量(p)) + " value " + IntToString(FixedToInt(gf_获取玩家总价值(p)))); }
+}
+
+bool xai_loop(bool testConds, bool runActions) {
+    int p;
+    bool some = true;
+    for (p = 1; p <= 8; p += 1) { xai_steps[p] = 0; xai_fresh[p] = 0; xai_idle[p] = false; xai_compare(p); }
+    Wait(1.0, c_timeGame);
+    while (gv_游戏阶段 == ge_游戏阶段_商店阶段) {
+        some = false;
+        for (p = 1; p <= 8; p += 1) {
+            if (PlayerGroupHasPlayer(gv_playergroupAiControl, p) == true && PlayerGroupHasPlayer(gv_存活玩家组, p) == true && EngineOption(p, "smart", 1) != 0 && xai_idle[p] == false) {
+                xai_steps[p] += 1;
+                xai_note(p, xai_did[p]); xai_did[p] = "end";
+                if (xai_steps[p] > 120 || xai_act(p) == false) {
+                    xai_idle[p] = true;
+                    xai_note(p, "done");
+                    if (EngineOption(0, "unready", 0) == 0) { gv_玩家已准备[p] = true; gf_刷新准备未准备显示效果(p, true); }
+                }
+                some = true;
+                Wait(0.0625, c_timeGame);
+            }
+        }
+        if (some == false) { Wait(1.0, c_timeGame); for (p = 1; p <= 8; p += 1) { if (gv_选择场上位置中[p] == true || gv_玩家的晶体矿数[p] >= 3) { if (xai_steps[p] < 120) { xai_idle[p] = false; xai_steps[p] += 5; } } } }
+    }
+    return true;
+}
+
+void xai_tell() {
+    int p;
+    int i;
+    string s;
+    int gold;
+    for (p = 1; p <= 8; p += 1) {
+        gold = 0;
+        s = "round\t" + IntToString(gv_回合数) + "\t" + IntToString(p) + "\t" + IntToString(gv_playerHP[p]) + "\t" + IntToString(gv_玩家最终名次[p]) + "\t" + IntToString(gv_玩家的酒馆等级[p]) + "\t" + IntToString(FixedToInt(gf_获取玩家总价值(p))) + "\t";
+        for (i = 1; i <= xai_board; i += 1) {
+            if (gv_cards_of_players[p][i].lv_index != 0) { s = s + EngineName(gv_cards_of_players[p][i].lv_name) + ","; if (gv_cards_of_players[p][i].lv_evolved == true) { gold += 1; } }
+        }
+        s = s + "\t" + IntToString(gold) + "\t" + IntToString(gf_暂存商品数量(p)) + "\t" + IntToString(gv_玩家的晶体矿数[p]) + "\t" + IntToString(gv_玩家的瓦斯数[p]);
+        EngineReport(s);
+    }
+}
+
+// For comparisons: seats with smart=0 buy and sell with the map's own routine.
+void xai_plain() {
+    int p;
+    int i;
+    while (gv_游戏阶段 == ge_游戏阶段_商店阶段) {
+        for (p = 8; p >= 1; p -= 1) {
+            if (EngineOption(p, "smart", 1) == 0 && PlayerGroupHasPlayer(gv_存活玩家组, p) == true && PlayerGroupHasPlayer(gv_playergroupAiControl, p) == true) {
+                if (gv_选择对话框[p] != c_invalidDialogId) { if (DialogIsVisible(gv_选择对话框[p], p) == true) { xai_choose(p); } }
+                gf_AI买卡刷新卡升本卖卡(p);
+                i = xai_strongest(p, true);
+                if (i > 0 && gv_玩家的瓦斯数[p] >= gv_玩家升级需要的瓦斯数[p]) { gv_玩家已选择的卡牌[p] = i; gf_尝试升级卡牌(p); }
+            }
+        }
+        Wait(3.0, c_timeGame);
+    }
+}
+
+// The map calls this at the start of every shopping phase.
+bool auto_gf_shoppingAi_TriggerFunc(bool testConds, bool runActions) {
+    if (EngineOption(0, "report", 0) != 0) { xai_tell(); }
+    if (xai_trigger == null) { xai_trigger = TriggerCreate("xai_loop"); }
+    TriggerExecute(xai_trigger, false, false);
+    if (EngineOption(0, "mapai", 0) != 0) { xai_plain(); }
+    return true;
+}

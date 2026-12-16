@@ -1,0 +1,247 @@
+// Builds a Scene from the running map.
+#include "scene.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+using gx::fl;
+
+const SUnit *Scene::unit(int id) const {
+    auto i = std::lower_bound(units.begin(), units.end(), id, [](const SUnit &a, int b) { return a.id < b; });
+    return i != units.end() && i->id == id ? &*i : nullptr;
+}
+static std::vector<std::string> cut(const std::string &s, char c) {
+    std::vector<std::string> o(1);
+    for (char q : s) if (q == c) o.emplace_back(); else if (q != '\r') o.back() += q;
+    return o;
+}
+void SceneMaker::load(const std::function<std::string(const char *)> &text) {
+    auto name = [](const std::string &s) { return s == "-" ? std::string() : s; };
+    auto look = [&](const std::string &s) { auto i = looks.find(s); return i == looks.end() ? -1 : i->second; };
+    for (auto &l : cut(text("fx.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 5) fx[f[0]] = {name(f[1]), name(f[3]), look(f[2]), look(f[4])}; }
+    for (auto &l : cut(text("deaths.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 6) { Death d; d.sound = name(f[1]); d.voice = name(f[2]); d.body = look(f[3]); d.say = name(f[5]); deaths[f[0]] = d; } }
+    for (auto &l : cut(text("beams.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 4 && look(f[2]) >= 0) beams[f[0]].push_back({f[1][0], look(f[2])}); }
+    for (auto &l : cut(text("links.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 8) links[f[0] + ":" + f[1] + ":" + f[2]].push_back({f[3][0], name(f[4]), name(f[5]), look(f[6])}); }
+}
+void SceneMaker::spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team) {
+    if (look < 0 || sparks.size() > 400 || hypot(x - h.view.x.v, y - h.view.y.v) > 45) return;
+    Spark s;
+    s.t.id = ++ids; s.t.look = look; s.t.x = (float)x; s.t.y = (float)y; s.t.h = hgt; s.t.face = face; s.t.unit = unit; s.t.team = team; s.t.loop = false;
+    s.t0 = h.now; s.len = look < (int)length.size() ? std::max(250.f, std::min(6000.f, length[look])) : 1000;
+    sparks.push_back(s);
+}
+void SceneMaker::speak(Host &h, int u) {
+    if (u <= 0 || u >= (int)h.units.size() || h.units[u].owner != h.human || !h.units[u].alive) return;
+    auto d = deaths.find(h.vm.cstr(h.units[u].type));
+    if (d != deaths.end() && !d->second.say.empty()) h.hear(d->second.say);
+}
+void SceneMaker::listen(Host &h) {
+    Host *p = &h;
+    h.battle->onEffect = [this, p](const std::string &id, const Node &n, bool over) {
+        Host &h = *p;
+        auto near = [&](const P2 &a) { return hypot(a.x - h.view.x.v, a.y - h.view.y.v) < 45; };
+        if (!near(n.s) && !near(n.t)) return;
+        auto tall = [&](int u) { return u > 0 && u < (int)h.units.size() ? (float)(h.battle->st(u).def->height + fl(h.units[u].h)) : 0.f; };
+        auto face = [&](int u) { return u > 0 && u < (int)h.units.size() ? (float)fl(h.units[u].face) : 270.f; };
+        int src = n.source ? n.source : n.caster;
+        P2 from = src > 0 && src < (int)h.units.size() ? P2{fl(h.units[src].x), fl(h.units[src].y)} : n.s;
+        if (!over) {
+            auto i = fx.find(id);
+            if (i != fx.end()) {
+                auto &f = i->second;
+                if (!f.launchSound.empty()) h.hearAt(f.launchSound, from.x, from.y);
+                if (!f.hitSound.empty()) h.hearAt(f.hitSound, n.t.x, n.t.y);
+                if (f.launch >= 0) { float a = face(src) * .0174533f, r = src > 0 ? (float)h.battle->st(src).def->radius : 0; spark(h, f.launch, from.x + cosf(a) * r, from.y + sinf(a) * r, tall(src) + .5f, face(src), 0, n.player); }
+                if (f.hit >= 0) spark(h, f.hit, n.t.x, n.t.y, tall(n.target) + (n.target ? .45f : .05f), (float)(atan2(from.y - n.t.y, from.x - n.t.x) * 57.29578), n.target, n.player);
+            }
+        }
+        auto bm = over ? beams.end() : beams.find(id);
+        if (bm != beams.end()) for (auto &k : bm->second) if (k.style != 'c' && (n.target > 0 || hypot(n.t.x - from.x, n.t.y - from.y) < 25)) {
+            Spark *old = nullptr;                                               // one that sweeps on instead of a new one
+            if (k.style == 's') for (auto &q : sparks) if (q.t.beam && q.t.unit == src && q.t.look == k.look && h.now - q.t0 < q.len) { old = &q; break; }
+            if (!old) { size_t had = sparks.size(); spark(h, k.look, from.x, from.y, tall(src) + .6f, face(src), src, n.player); if (sparks.size() == had) continue; old = &sparks.back(); old->t.beam = true; }
+            old->t.aim = n.target; old->t.tx = (float)n.t.x; old->t.ty = (float)n.t.y; old->t.th = tall(n.target) + (n.target ? .5f : .05f);
+            if (k.style == 's') old->len = (float)(h.now - old->t0) + 330;
+        }
+        auto l = links.find("E:" + id + (over ? ":Stop" : ":Start"));
+        if (l != links.end()) for (auto &k : l->second) {
+            int u = k.at == 'C' ? n.caster : k.at == 'S' || k.at == 'O' ? src : n.target;
+            P2 at = u > 0 && u < (int)h.units.size() ? P2{fl(h.units[u].x), fl(h.units[u].y)} : k.at == 'C' ? n.c : k.at == 'S' ? n.s : n.t;
+            if (!k.only.empty() && (src <= 0 || h.vm.cstr(h.units[src].type) != k.only)) continue;
+            if (!k.sound.empty()) h.hearAt(k.sound, at.x, at.y);
+            spark(h, k.look, at.x, at.y, tall(u), face(u), k.at == 'E' ? 0 : u, n.player);
+        }
+    };
+    h.battle->onBehavior = [this, p](int u, int32_t b, bool on) {
+        Host &h = *p;
+        auto l = links.find("B:" + h.vm.cstr(b) + (on ? ":On" : ":Off"));
+        if (l == links.end() || u <= 0 || u >= (int)h.units.size()) return;
+        double x = fl(h.units[u].x), y = fl(h.units[u].y);
+        for (auto &k : l->second) if (k.only.empty() || k.only == h.vm.cstr(h.units[u].type)) { if (!k.sound.empty()) h.hearAt(k.sound, x, y); if (!on) spark(h, k.look, x, y, 0, 270, u, h.units[u].owner); }
+    };
+}
+std::shared_ptr<Scene> SceneMaker::make(Host &h) {
+    auto sp = std::make_shared<Scene>();
+    Scene &s = *sp;
+    Battle &b = *h.battle;
+    s.t = h.now; s.human = h.human; s.frames = h.frames;
+    s.cx = (float)h.view.x.v; s.cy = (float)h.view.y.v;
+    s.fov = (float)h.view.par[0].v; s.dist = (float)h.view.par[4].v; s.pitch = (float)h.view.par[5].v; s.yaw = (float)h.view.par[6].v; s.lift = (float)h.view.par[8].v;
+    if (!h.light.empty()) s.light = h.light;
+    s.fade = (float)h.fade; s.world = h.worldShown; s.locked = h.view.locked; s.bounded = h.view.bounded;
+    for (int i = 0; i < 4; i++) s.bound[i] = (float)h.view.b[i];
+    auto named = [&](const std::string &s) { auto i = looks.find("m:" + s); size_t n = s.find('#'); return i == looks.end() && n != std::string::npos ? looks.find("m:" + s.substr(0, n)) : i; };      // a model, or one of its variations
+    auto look = [&](int32_t type) {
+        auto i = cache.find(type);
+        if (i != cache.end()) return i->second;
+        auto k = looks.find(h.vm.cstr(type));
+        return cache[type] = k == looks.end() ? -1 : k->second;
+    };
+    double T = b.t();
+    for (int i = std::max(1, b.firstLive); i < (int)h.units.size(); i++) {
+        auto &q = h.units[i];
+        bool dead = !q.alive;
+        if (q.in || q.removed || (dead && (!q.goneAt || h.now - q.goneAt > 6000)) || q.stateOn.count(10)) continue;
+        US &z = b.st(i);
+        SUnit u;
+        u.id = i; u.look = look(q.type); u.owner = q.owner; u.team = q.color >= 0 ? q.color : q.owner;
+        u.x = (float)fl(q.x); u.y = (float)fl(q.y); u.face = (float)fl(q.face); u.scale = (float)z.scale;
+        u.h = (float)(z.def->height + fl(q.h)); u.radius = (float)z.def->radius; u.air = z.def->air;
+        u.selected = q.selected >> h.human & 1; u.noDraw = z.m.has("NoDraw");
+        if (dead) {
+            u.anim = 'd'; u.age = (float)(h.now - q.goneAt);
+            auto d = deaths.find(h.vm.cstr(q.type));
+            if (d != deaths.end()) {
+                if (d->second.body >= 0) u.look = d->second.body;
+                if (h.now - q.goneAt < 62) { if (!d->second.sound.empty()) h.hearAt(d->second.sound, u.x, u.y); if (!d->second.voice.empty()) h.hearAt(d->second.voice, u.x, u.y); }
+            }
+        }
+        else if (T - z.swungAt < .7) { u.anim = 'a'; u.age = (float)((T - z.swungAt) * 1000); }
+        else { u.anim = T - z.moving < .15 ? 'w' : 's'; u.age = (float)(h.now % 100000000 + i * 377 % 4000); }
+        u.flash = !dead && T - z.fired < .09;
+        u.life = (float)fl(q.prop[0]); u.lifeMax = (float)fl(q.prop[2]); u.energy = (float)fl(q.prop[4]); u.energyMax = (float)fl(q.prop[6]); u.shield = (float)fl(q.prop[8]); u.shieldMax = (float)fl(q.prop[10]);
+        auto own = h.mainActor.find(i);
+        if (own != h.mainActor.end()) {                        // what the script did to its look
+            auto &a = h.actors[own->second];
+            u.scale *= (float)at(a.size, h.now); u.alpha = (float)at(a.opacity, h.now); u.h += (float)a.h; u.noDraw |= a.hidden; u.rgb = a.rgb;
+            memcpy(u.tint, a.tint, sizeof u.tint);
+            if (!a.anim.empty() && u.anim == 's') { u.act = a.anim; u.age = (float)(h.now - a.animAt); }
+            if (!a.model.empty()) { auto k = named(a.model); if (k != looks.end()) u.look = k->second; }
+        }
+        s.units.push_back(u);
+        if (!dead && hypot(u.x - s.cx, u.y - s.cy) < 40) for (auto &e : q.beh) {
+            auto c = auras.find(e.first);
+            if (c == auras.end()) { auto l = links.find("B:" + h.vm.cstr(e.first) + ":On"); c = auras.emplace(e.first, l == links.end() ? nullptr : &l->second).first; }
+            if (c->second) for (auto &k : *c->second) if (k.look >= 0 && (k.only.empty() || k.only == h.vm.cstr(q.type))) {
+                SThing t;
+                t.id = (int64_t)i << 32 | (uint32_t)(e.first << 4) | (uint32_t)(&k - c->second->data() & 15); t.look = k.look; t.unit = i; t.x = u.x; t.y = u.y; t.h = u.h; t.face = u.face; t.team = u.team; t.age = (float)(h.now % 100000000);
+                s.things.push_back(t);
+            }
+        }
+    }
+    for (size_t i = 1; i < h.actors.size(); i++) {             // models the script put up
+        auto &a = h.actors[i];
+        if (!a.alive || a.main || a.hidden || a.mute) continue;
+        auto k = a.model.empty() ? looks.find("a:" + a.name) : named(a.model);
+        if (k == looks.end()) { if (!looks.empty() && a.name != "SiteHosted") b.missing["model not in the pack: " + (a.model.empty() ? a.name : a.model)]++; a.mute = true; continue; }
+        SThing t;
+        t.id = 1ll << 41 | (int64_t)i; t.look = k->second; t.x = (float)a.x; t.y = (float)a.y; t.h = (float)a.h; t.face = (float)a.face; t.scale = (float)at(a.size, h.now); t.alpha = (float)at(a.opacity, h.now);
+        t.rgb = a.rgb; t.age = (float)(h.now - a.animAt); t.act = a.anim; t.loop = a.loop;
+        memcpy(t.tint, a.tint, sizeof t.tint);
+        if (a.unit > 0 && a.unit < (int)h.units.size()) {
+            auto &q = h.units[a.unit];
+            if (!q.alive || q.in || q.removed) { if (!q.alive && h.now - a.born > 1000) a.alive = false; continue; }
+            t.unit = a.unit; t.x = (float)fl(q.x); t.y = (float)fl(q.y); t.h += (float)(b.st(a.unit).def->height + fl(q.h)); t.team = q.color >= 0 ? q.color : q.owner;
+            if (a.face == 270) t.face = (float)fl(q.face);
+            t.spot = a.spot.find("verhead") != std::string::npos ? 'o' : a.spot.find("enter") != std::string::npos ? 'c' : 0;
+        }
+        if (hypot(t.x - s.cx, t.y - s.cy) < 60) s.things.push_back(t);
+    }
+    auto follow = [&](SThing &t) {
+        if (t.unit > 0 && t.unit < (int)h.units.size() && h.units[t.unit].alive) { auto &q = h.units[t.unit]; t.x = (float)fl(q.x); t.y = (float)fl(q.y); t.h = (float)(b.st(t.unit).def->height + fl(q.h)) + .6f; }
+        if (t.aim > 0 && t.aim < (int)h.units.size() && h.units[t.aim].alive) { auto &q = h.units[t.aim]; t.tx = (float)fl(q.x); t.ty = (float)fl(q.y); t.th = (float)(b.st(t.aim).def->height + fl(q.h)) + .5f; }
+    };
+    for (auto &q : held) q.second.loop = false;                                  // beams that last: new, going on, gone
+    for (auto &p : b.persists) {
+        if (p.done || p.cancelled || !p.n) continue;
+        auto bm = beams.find(p.eff);
+        if (bm == beams.end()) continue;
+        const Node &n = *p.n;
+        int src = n.source ? n.source : n.caster;
+        if (src <= 0 || src >= (int)h.units.size() || !h.units[src].alive) continue;
+        for (auto &k : bm->second) if (k.style == 'c') {
+            int64_t key = (int64_t)(uintptr_t)p.n.get() ^ (int64_t)k.look << 48;
+            auto e = held.find(key);
+            if (e == held.end()) { SThing t; t.id = ++ids; t.look = k.look; t.beam = true; t.unit = src; t.team = n.player; t.age = (float)-(h.now % 100000000); e = held.emplace(key, t).first; }
+            SThing &t = e->second;
+            t.loop = true; t.aim = n.target; t.tx = (float)n.t.x; t.ty = (float)n.t.y; t.th = .05f;
+            follow(t);
+        }
+    }
+    for (auto i = held.begin(); i != held.end(); ) {
+        SThing t = i->second;
+        if (t.loop) { t.age += (float)(h.now % 100000000); if (hypot(t.x - s.cx, t.y - s.cy) < 45) s.things.push_back(t); ++i; continue; }
+        t.act = "death"; t.age = 0;
+        if (sparks.size() < 400) sparks.push_back({t, h.now, 260});
+        i = held.erase(i);
+    }
+    for (auto &k : sparks) {
+        SThing t = k.t;
+        if (t.beam) { follow(t); t.age = (float)(h.now - k.t0); s.things.push_back(t); continue; }
+        t.age = (float)(h.now - k.t0);
+        if (t.unit > 0 && t.unit < (int)h.units.size() && h.units[t.unit].alive) { t.x = (float)fl(h.units[t.unit].x); t.y = (float)fl(h.units[t.unit].y); }
+        s.things.push_back(t);
+    }
+    sparks.erase(std::remove_if(sparks.begin(), sparks.end(), [&](const Spark &k) { return h.now - k.t0 > k.len || h.now < k.t0; }), sparks.end());
+    for (auto &m : b.missiles) {
+        auto k = looks.find(m.ammo);
+        if (!m.id) const_cast<Missile &>(m).id = ++missileIds;
+        s.missiles.push_back({m.id, k == looks.end() ? -1 : k->second, m.n->player, (float)m.p.x, (float)m.p.y, (float)m.h, atan2f((float)m.dir.y, (float)m.dir.x) * 57.29578f});
+    }
+    // the interface, back to front
+    std::vector<std::pair<int, int>> dl, cl;
+    for (int i = 1; i < (int)h.dialogs.size(); i++) { auto &d = h.dialogs[i]; if (d.alive && (d.vis >> h.human & 1)) dl.push_back({d.prio, i}); }
+    std::sort(dl.begin(), dl.end());
+    auto text = [&](int c, int p) -> const std::string & { return h.text(h.prop(c, p, h.human)); };
+    for (auto &dd : dl) {
+        auto &d = h.dialogs[dd.second];
+        if (d.unit && (d.unit >= (int)h.units.size() || !h.units[d.unit].alive || h.units[d.unit].in)) continue;
+        float da = 1 - (float)fl(d.alpha) / 100, r[4];
+        if (d.image && !d.full) {
+            h.dialogRect(dd.second, 16, 9, r);
+            SUi u; u.type = 100; u.owner = dd.second; u.unit = d.unit; u.x = r[0]; u.y = r[1]; u.w = r[2]; u.h = r[3]; u.alpha = da;
+            s.ui.push_back(u);
+        }
+        cl.clear();
+        for (int c : d.ctl) if (h.controls[c].alive && h.controls[c].dialog == dd.second && h.visible(c, h.human)) cl.push_back({h.prop(c, 35, h.human), c});
+        std::sort(cl.begin(), cl.end());
+        for (auto &cc : cl) {
+            int c = cc.second;
+            auto &o = h.controls[c];
+            h.rect(c, h.human, 16, 9, r);
+            SUi u;
+            u.control = c; u.type = o.type; u.owner = dd.second; u.unit = d.unit; u.x = r[0]; u.y = r[1]; u.w = r[2]; u.h = r[3];
+            double gone = o.seeThrough;
+            if (h.now < o.st1) gone = o.stFrom + (o.seeThrough - o.stFrom) * (h.now - o.st0) / std::max<int64_t>(1, o.st1 - o.st0);
+            u.alpha = da * (1 - (float)gone / 100);
+            if (u.alpha <= .004f && o.type != 3) continue;
+            u.image = text(c, 4); u.imageType = h.prop(c, 5, h.human); u.hover = text(c, 31); u.text = text(c, 1); u.style = text(c, 3); u.tip = text(c, 11);
+            u.color = (uint32_t)h.prop(c, 6, h.human); u.blend = h.prop(c, 30, h.human); u.enabled = h.prop(c, 13, h.human) != 0;
+            u.grey = h.prop(c, 37, h.human) != 0; u.tiled = h.prop(c, 32, h.human) != 0; u.rot = (float)fl(h.prop(c, 33, h.human));
+            double lo = fl(h.prop(c, 8, h.human)), hi = fl(h.prop(c, 9, h.human));
+            u.value = hi > lo ? (float)((fl(h.prop(c, 10, h.human)) - lo) / (hi - lo)) : 0;
+            if (o.type == 5 || o.type == 6) { for (int32_t t : o.items) u.items.push_back(h.text(t)); u.chosen = h.prop(c, 23, h.human); }
+            if (o.type == 9) u.text = text(c, 21);
+            s.ui.push_back(std::move(u));
+        }
+    }
+    for (size_t i = 1; i < h.tags.size(); i++) {
+        auto &g = h.tags[i];
+        if (!g.alive || !g.text) continue;
+        STag t{h.text(g.text), (float)fl(g.x), (float)fl(g.y), (float)fl(g.h), g.unit, 0xFFFFFFFF};
+        if (g.unit > 0 && g.unit < (int)h.units.size()) { if (!h.units[g.unit].alive) continue; t.x = (float)fl(h.units[g.unit].x); t.y = (float)fl(h.units[g.unit].y); }
+        s.tags.push_back(t);
+    }
+    for (auto &m : h.msgs) if (h.now - m.at < 15000) s.msgs.push_back(m);
+    return sp;
+}

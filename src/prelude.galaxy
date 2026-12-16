@@ -1,0 +1,10 @@
+// Engine functions that scripts call but the game's own declaration file leaves out.
+native void BankBackup (bank b, int player);
+native string TextToString (text t);
+native void DataTableInstanceSetInt (int instance, string name, int value);
+native int DataTableInstanceGetInt (int instance, string name);
+native void UnitAbilityAdd (unit u, string abil);
+native int UnitGetAttributePoint (unit u, string attribute, bool total);
+native void UnitSetAttributePoint (unit u, string attribute, bool total, int value);
+native void UnitClearInfoButtonTooltip (unit u, string button);
+native void UnitSetInfoButtonTooltip (unit u, string button, text tip);
