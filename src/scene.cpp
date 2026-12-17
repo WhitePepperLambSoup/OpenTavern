@@ -239,7 +239,7 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         if (d.unit && (d.unit >= (int)h.units.size() || !h.units[d.unit].alive || h.units[d.unit].in)) continue;
         float da = 1 - (float)fl(d.alpha) / 100, r[4];
         if (d.image && !d.full) {
-            h.dialogRect(dd.second, 16, 9, r);
+            h.dialogRect(dd.second, shapeW, shapeH, r);
             SUi u; u.type = 100; u.owner = dd.second; u.unit = d.unit; u.x = r[0]; u.y = r[1]; u.w = r[2]; u.h = r[3]; u.alpha = da;
             s.ui.push_back(u);
         }
@@ -249,7 +249,7 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         for (auto &cc : cl) {
             int c = cc.second;
             auto &o = h.controls[c];
-            h.rect(c, h.human, 16, 9, r);
+            h.rect(c, h.human, shapeW, shapeH, r);
             SUi u;
             u.control = c; u.type = o.type; u.owner = dd.second; u.unit = d.unit; u.x = r[0]; u.y = r[1]; u.w = r[2]; u.h = r[3];
             double gone = o.seeThrough;
@@ -295,7 +295,7 @@ void SceneMaker::spread(Scene &s) const {
     a->x = left; a->w = half; b->x = right - half; b->w = half;
 }
 void SceneMaker::widen(Scene &s) const {
-    const float W = 1200 * 16 / 9.f, H = 1200;
+    const float W = 1200.f * shapeW / shapeH, H = 1200;
     struct Box { int owner, unit; float l = 1e9f, t = 1e9f, r = -1e9f, b = -1e9f; int buttons = 0, zone = 0; };
     std::vector<Box> d;                                        // the parts of a dialog follow one another
     for (auto &u : s.ui) {
@@ -309,7 +309,7 @@ void SceneMaker::widen(Scene &s) const {
     for (auto &x : d) {
         if (x.unit || x.l > x.r) continue;
         float cx = (x.l + x.r) / 2 / W, cy = (x.t + x.b) / 2 / H;
-        bool large = x.r - x.l > W * .55f || x.b - x.t > H * .45f;
+        bool large = x.r - x.l > H * .98f || x.b - x.t > H * .45f;
         x.zone = large ? 5 : (cy < .25f ? 0 : cy > .6f ? 6 : 3) + (cx < .33f ? 1 : cx > .67f ? 3 : 2);
         if (x.zone == 5 && x.buttons) { m.l = std::min(m.l, x.l); m.t = std::min(m.t, x.t); m.r = std::max(m.r, x.r); m.b = std::max(m.b, x.b); }
     }

@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-OpenTavern 是一个从零写起的运行程序，兼容《星际争霸 II》游戏大厅地图“星际酒馆”。它读取你自己电脑上的那份地图，可以在 Windows 窗口里玩，也可以在能运行自制程序的 Nintendo Switch 上玩。程序包括 Galaxy 脚本的编译器和虚拟机、脚本所调用的各种函数、按游戏数据文件计算的战斗模拟、OpenGL 画面、声音，以及鼠标、触屏和手柄操作。
+OpenTavern 是一个从零写起的运行程序，兼容《星际争霸 II》游戏大厅地图“星际酒馆”。它读取你自己电脑上的那份地图，可以在 Windows 窗口里玩，也可以在能运行自制程序的 Nintendo Switch 或者安卓手机上玩。程序包括 Galaxy 脚本的编译器和虚拟机、脚本所调用的各种函数、按游戏数据文件计算的战斗模拟、OpenGL 画面、声音，以及鼠标、触屏和手柄操作。
 
 | | |
 |---|---|
@@ -32,6 +32,7 @@ OpenTavern 是一个从零写起的运行程序，兼容《星际争霸 II》游
 - 战斗：按地图用到的武器、技能、行为和效果计算。拿原版游戏里录下的 534 场战斗，用同样的单位重打一遍，约 85% 的场次胜方相同。做这个对比的工具含有地图脚本的片段，所以没有放进仓库。
 - 已用 0.1.0 版在真机 Switch 上打完过一整局。之后的改动见[更新记录](CHANGELOG.md)。
 - 一局结束后显示排名，可以直接再来一局，不用退出程序。
+- 安卓版已经能在模拟器里打完整局，还没有在真机上试过。
 
 还不行，或者不够好：
 
@@ -47,6 +48,7 @@ OpenTavern 是一个从零写起的运行程序，兼容《星际争霸 II》游
 - 这张地图：在《星际争霸 II》里玩过一次就会下载到本机，并且 `文档\StarCraft II` 里要有一份它的录像。工具靠录像判断缓存里哪些文件属于这张地图。
 - Python 3，装好 `numpy` 和 `Pillow`；`ffmpeg` 要在 `PATH` 里。
 - 编译 PC 版：g++（MinGW-w64），以及 freetype、harfbuzz、libpng、bzip2、zlib 的静态库。我用的是 Strawberry Perl 自带的 g++ 13.2，这些库它都有。显卡驱动要支持 OpenGL 3.3。
+- 编译安卓版：Android SDK（包括 NDK、CMake、build-tools 35 和 34 以上的 platform）、JDK（Android Studio 自带）、FreeType 2 的源代码，以及 Python 包 `astc-encoder-py`。手机要求安卓 8.0 以上、64 位 ARM 处理器，支持 OpenGL ES 3.0 和 ASTC 贴图。
 - 编译 Switch 版：Docker 和镜像 `devkitpro/devkita64`，以及一台能运行自制程序的主机。
 
 ## 编译
@@ -66,6 +68,15 @@ docker run --rm -v "<本项目文件夹>:/src" devkitpro/devkita64 bash /src/bui
 ```
 
 得到 `work/nx/tavern.nro`。可以用 `-e` 设置 `TITLE`、`AUTHOR` 和 `ICON`；不设置时，程序名为 OpenTavern，图标用 libnx 的默认图标。
+
+安卓版，先按下文生成本地文件，再在 PowerShell 里运行：
+
+```powershell
+python tools\pack_phone.py work\tavern.pak work\tavern_phone.pak
+.\build_android.ps1 -FreeType <FreeType 2 源代码文件夹>      # 还可以加 -Title、-Icon；给模拟器用时加 -Abi x86_64
+```
+
+得到 `work\android\tavern.apk`，约 510 MB，里面带有游戏文件，只供自己的设备使用，请不要传给别人。
 
 ## 没有《星际争霸 II》也能试
 
@@ -113,6 +124,8 @@ PC 版：
 
 Switch 版：`tools\make_card.ps1 <存储卡或文件夹>` 会把 `tavern.nro`、`tavern.rules` 和 `tavern.pak` 放进 `switch\tavern`。请按住 R 键打开任意一个已安装的游戏来进入自制程序菜单；从相册进入时内存不够。程序旁边的 `log.txt` 记录了运行情况，`tools\crash.ps1` 可以把里面的地址换成函数名和行号。
 
+安卓版：把 `tavern.apk` 复制到手机上点开安装，或者运行 `adb install work\android\tavern.apk`。程序不需要任何权限，也不联网。日志 `log.txt`、`log_before.txt` 和 `log_crash.txt` 在 `Android/data/io.github.opentavern/files` 里。`tools\phone_test.ps1` 可以通过 `adb` 操作程序并截图。
+
 ## 测试模拟部分
 
 下面这些都不需要窗口：
@@ -133,7 +146,8 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/host*.cpp` | 脚本调用的函数、数据表、存档 |
 | `src/battle*.cpp` | 单位、移动、武器、技能、效果 |
 | `src/scene.*`、`src/render.*`、`src/ui.*`、`src/sound.*` | 画面、界面、声音 |
-| `src/game.*`、`src/main_pc.cpp`、`src/main_nx.cpp`、`src/heap_nx.cpp` | 主程序，以及 PC 和 Switch 的入口 |
+| `src/game.*`、`src/main_pc.cpp`、`src/main_nx.cpp`、`src/heap_nx.cpp`、`src/main_android.cpp` | 主程序，以及 PC、Switch 和安卓的入口 |
+| `android/` | 安卓版另外需要的东西：界面外壳、清单文件和编译配置 |
 | `src/brain.cpp` | 用小型神经网络操作的电脑玩家；读取 `work/brain.net`，该文件不在仓库里 |
 | `src/tavern_ai.txt`、`src/weights.tsv` | 自带的电脑玩家，以及它和自己对战学到的数值 |
 | `src/test_run.cpp`、`src/arena.cpp`、`src/test_compile.cpp`、`src/ask.cpp` | 不带画面的测试程序 |

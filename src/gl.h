@@ -1,10 +1,17 @@
-// The OpenGL 3.3 functions the game uses, the same on the PC and on the Switch.
+// The OpenGL 3.3 functions the game uses, the same on the PC and on the Switch. Phones have OpenGL ES 3.0, which is nearly the same: what differs is here and in glProgram().
 #pragma once
 #ifdef _WIN32
 #include <windows.h>
 #endif
 #ifdef __SWITCH__
 #include <GL/glcorearb.h>                                        // the driver is linked in, its functions are asked for by name
+#elif defined(__ANDROID__)
+#include <GLES3/gl32.h>                                          // types only: nothing beyond 3.0 is called
+#include <GLES2/gl2ext.h>
+typedef PFNGLQUERYCOUNTEREXTPROC PFNGLQUERYCOUNTERPROC;
+typedef PFNGLGETQUERYOBJECTUI64VEXTPROC PFNGLGETQUERYOBJECTUI64VPROC;
+#define GL_TIMESTAMP GL_TIMESTAMP_EXT
+inline void glDrawBuffer(GLenum b) { glDrawBuffers(1, &b); }
 #else
 #include <GL/gl.h>
 #include <GL/glext.h>

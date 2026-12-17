@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md)
 
-OpenTavern is a runtime, written from scratch, for one StarCraft II arcade map: it is compatible with 星际酒馆 and plays the copy of the map that is on your own PC, in a window on Windows or on a Nintendo Switch that runs homebrew. It has a compiler and virtual machine for the map's Galaxy script, the host functions the script calls, a battle simulation driven by the game's data files, an OpenGL renderer, sound, and controls for mouse, touch and gamepad.
+OpenTavern is a runtime, written from scratch, for one StarCraft II arcade map: it is compatible with 星际酒馆 and plays the copy of the map that is on your own PC, in a window on Windows, on a Nintendo Switch that runs homebrew, or on an Android phone. It has a compiler and virtual machine for the map's Galaxy script, the host functions the script calls, a battle simulation driven by the game's data files, an OpenGL renderer, sound, and controls for mouse, touch and gamepad.
 
 | | |
 |---|---|
@@ -32,6 +32,7 @@ Works:
 - Battles, with the weapons, abilities, behaviours and effects the map uses. Replayed with the same units, 534 battles recorded in the original game end with the same winner in about 85 % of cases. The comparison tool is not in this repository, because it contains passages of the map's script.
 - One full match has been played on a real Switch, with version 0.1.0. The changes since then are listed in the [changelog](CHANGELOG.md).
 - After a match: a ranking, and another match without leaving the program.
+- The Android version plays whole matches on the emulator. It has not been tried on a real phone yet.
 
 Does not work, or not well:
 
@@ -47,6 +48,7 @@ Does not work, or not well:
 - The map, downloaded by playing it once in StarCraft II, and one replay of it in your `Documents\StarCraft II` folder. The replay tells the tools which cached files belong to the map.
 - Python 3 with `numpy` and `Pillow`, and `ffmpeg` on the `PATH`.
 - For the PC version: g++ (MinGW-w64) with static freetype, harfbuzz, libpng, bzip2 and zlib. Tested with g++ 13.2 from Strawberry Perl, which brings all of them. A graphics driver with OpenGL 3.3.
+- For the Android version: the Android SDK with NDK, CMake, build-tools 35 and platform 34 or later, a JDK (Android Studio brings one), the sources of FreeType 2, and the Python package `astc-encoder-py`. The phone needs Android 8.0 or later on a 64-bit ARM processor, with OpenGL ES 3.0 and ASTC.
 - For the Switch version: Docker with the image `devkitpro/devkita64`, and a console that can run homebrew.
 
 ## Build
@@ -66,6 +68,15 @@ docker run --rm -v "<this folder>:/src" devkitpro/devkita64 bash /src/build_nx.s
 ```
 
 This makes `work/nx/tavern.nro`. `TITLE`, `AUTHOR` and `ICON` can be set with `-e`; without them the program is called OpenTavern and has libnx's default icon.
+
+Android, in PowerShell, after the local files described below have been made:
+
+```powershell
+python tools\pack_phone.py work\tavern.pak work\tavern_phone.pak
+.\build_android.ps1 -FreeType <folder with the sources of FreeType 2>      # also: -Title, -Icon, -Abi x86_64 for the emulator
+```
+
+This makes `work\android\tavern.apk`, about 510 MB, with the game's files inside. It is for your own devices; do not pass it on.
 
 ## Try it without StarCraft II
 
@@ -113,6 +124,8 @@ PC:
 
 Switch: `tools\make_card.ps1 <SD card or folder>` puts `tavern.nro`, `tavern.rules` and `tavern.pak` into `switch\tavern`. Start the homebrew menu by holding R while opening an installed game; started from the album it gets too little memory. `log.txt` next to the program tells what happened, and `tools\crash.ps1` turns the addresses in it into functions and lines.
 
+Android: copy `tavern.apk` to the phone and open it there, or run `adb install work\android\tavern.apk`. The app asks for no permissions and does not use the network. `log.txt`, `log_before.txt` and `log_crash.txt` are in `Android/data/io.github.opentavern/files`. `tools\phone_test.ps1` drives the app through `adb` and takes screenshots.
+
 ## Test the simulation
 
 No window is needed for these.
@@ -133,7 +146,8 @@ python tools\arena.py 20 1 "smart=1" "smart=0"                                  
 | `src/host*.cpp` | functions the script calls, data tables, saves |
 | `src/battle*.cpp` | units, movement, weapons, abilities, effects |
 | `src/scene.*`, `src/render.*`, `src/ui.*`, `src/sound.*` | picture, interface, sound |
-| `src/game.*`, `src/main_pc.cpp`, `src/main_nx.cpp`, `src/heap_nx.cpp` | the program, its PC and Switch front ends |
+| `src/game.*`, `src/main_pc.cpp`, `src/main_nx.cpp`, `src/heap_nx.cpp`, `src/main_android.cpp` | the program, its PC, Switch and Android front ends |
+| `android/` | what the Android app needs besides: its page, its manifest, the build file for the program |
 | `src/brain.cpp` | a small network as computer player; reads `work/brain.net`, which is not included |
 | `src/tavern_ai.txt`, `src/weights.tsv` | own computer player, and what it learned in matches against itself |
 | `src/test_run.cpp`, `src/arena.cpp`, `src/test_compile.cpp`, `src/ask.cpp` | programs without pictures, for tests |

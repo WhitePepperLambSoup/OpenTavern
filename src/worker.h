@@ -18,6 +18,25 @@ private:
     std::function<void()> f;
     bool on = false;
 };
+#elif defined(__ANDROID__)
+#include <pthread.h>
+class Worker {
+public:
+    void start(std::function<void()> fn, int = 0, size_t stack = 0, bool = false) {      // which core it runs on is the system's business, the stack is not: a thread gets 1 MB there
+        f = std::move(fn);
+        pthread_attr_t a;
+        pthread_attr_init(&a);
+        pthread_attr_setstacksize(&a, stack < 0x100000 ? 0x100000 : stack);
+        on = !pthread_create(&t, &a, [](void *p) -> void * { ((Worker *)p)->f(); return nullptr; }, this);
+        pthread_attr_destroy(&a);
+    }
+    void join() { if (on) { pthread_join(t, nullptr); on = false; } }
+    bool joinable() const { return on; }
+private:
+    pthread_t t;
+    std::function<void()> f;
+    bool on = false;
+};
 #else
 #include <thread>
 class Worker {

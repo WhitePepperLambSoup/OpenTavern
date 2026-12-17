@@ -58,6 +58,8 @@ struct Input {                                                  // what happened
     int pad = 0;                                                // pad buttons as they are now
     std::vector<Touch> touch;
     std::vector<int> keys;                                      // map hotkeys pressed in this frame, as the script numbers them
+    bool back = false;                                          // the phone's own key for going back
+    bool taken = false;                                         // the system wants the fingers for itself: what they began does not count
 };
 
 class Front {

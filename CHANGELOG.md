@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Android:
+
+- A version for phones and tablets with Android: `build_android.ps1` makes one `.apk` with the program and the files made from your own install. Touch, gamepad and sound work as on the Switch, a match pauses while another app is in front, and `log.txt` tells of crashes.
+- `tools/pack_phone.py` turns the pictures of the pack into ASTC, because the graphics chips of phones do not read DXT.
+- Tried on the emulator only so far (Android 16): whole matches, other matches after them, tablet shape, gamepad keys, and what happens after a crash. Speed and heat on a real phone are not known yet.
+- The interface is sent to the graphics driver once per picture instead of once per piece, on all systems. On the emulator the tavern took 25 to 48 ms per picture before and 8 ms after.
+
+Other things:
+
 - Screenshots on the first page.
 - `demo/`: an example with made-up units and script, which checks a build without any game files.
 - A workflow that builds the parts without graphics on Linux and runs the example.

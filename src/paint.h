@@ -95,9 +95,15 @@ static const char *const FS = PAINT_BLOCKS R"(
 in vec2 u0; out vec4 o;
 #ifdef SPLIT
 in vec2 u1; in vec2 u2; in vec2 u3; in vec2 u4;
-#define AT(i) u##i
+#define AT1 u1
+#define AT2 u2
+#define AT3 u3
+#define AT4 u4
 #else
-#define AT(i) u0
+#define AT1 u0
+#define AT2 u0
+#define AT3 u0
+#define AT4 u0
 #endif
 #ifdef TURN
 in vec3 nn;
@@ -152,9 +158,9 @@ void main() {
 #endif
     float a = 1.0;
 #ifdef MASK
-    a = mask(get(ta, AT(2), 2), 2, RIM(2));
+    a = mask(get(ta, AT2, 2), 2, RIM(2));
 #ifdef MASK2
-    a *= mask(get(tb, AT(4), 4), 4, RIM(4));
+    a *= mask(get(tb, AT4, 4), 4, RIM(4));
 #endif
 #elif defined(SEE) || defined(ADD)
     a = max(c.a, how[2].z);
@@ -179,10 +185,10 @@ void main() {
 #endif
 #ifdef ADD
 #ifdef GLOW
-    col = glow(col, get(te, AT(1), 1), 1, how[0], 1.0, RIM(1));
+    col = glow(col, get(te, AT1, 1), 1, how[0], 1.0, RIM(1));
 #endif
 #ifdef GLOW2
-    col = glow(col, get(tf, AT(3), 3), 3, how[1], 1.0, RIM(3));
+    col = glow(col, get(tf, AT3, 3), 3, how[1], 1.0, RIM(3));
 #endif
     o = vec4(col * a * hue.a * num.w, 0.0);
 #else
@@ -197,10 +203,10 @@ void main() {
 #endif
 #endif
 #ifdef GLOW
-    r = glow(r, get(te, AT(1), 1), 1, how[0], tone.w, RIM(1));
+    r = glow(r, get(te, AT1, 1), 1, how[0], tone.w, RIM(1));
 #endif
 #ifdef GLOW2
-    r = glow(r, get(tf, AT(3), 3), 3, how[1], tone.w, RIM(3));
+    r = glow(r, get(tf, AT3, 3), 3, how[1], tone.w, RIM(3));
 #endif
     a *= hue.a * num.w;
     o = vec4(film(r) * a, a);

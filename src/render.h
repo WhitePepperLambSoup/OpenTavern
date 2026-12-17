@@ -117,6 +117,7 @@ private:
     struct { float lie[4] = {.125f, .125f, 0, 0}, haze[3] = {}, mist[3] = {}, sky[3] = {}; int floors[64] = {}; unsigned colour = 0, bump = 0, ripple = 0; std::vector<Rock> rock; std::vector<Pool> pools; std::vector<Crust> lava; } land;
     unsigned progC = 0, progW = 0, progL = 0, cVao = 0, wVao = 0, black = 0;
     unsigned stack(const std::string &n);
+    bool plain = false;                                                       // the layers of the ground lie there uncompressed
     float vp[16], eye[3], ivp[16];
     int uboAlign = 256;
 

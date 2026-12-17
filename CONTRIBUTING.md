@@ -5,7 +5,7 @@ Bug reports and patches are welcome, in English or Chinese.
 **Never attach or commit**
 
 - game files or map files (`.SC2Map`, `.SC2Mod`, `.s2ma`, `.m3`, `.dds`, `.ogg`, scripts, data tables, texts), whole or in part,
-- anything made from them: `tavern.pak`, `tavern.rules`, the folder `work/`, or builds packed together with them,
+- anything made from them: `tavern.pak`, `tavern.rules`, `tavern.apk`, the folder `work/`, or builds packed together with them,
 - replays, or logs and screenshots that show names of other people.
 
 Describe what you saw in your own words: the round, the cards, what the original does, what OpenTavern does. `log.txt` is fine; look through it first.

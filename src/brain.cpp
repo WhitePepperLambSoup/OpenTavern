@@ -86,7 +86,7 @@ static float half(uint16_t h) {
 }
 bool Net::load(const std::string &file) {
     std::vector<uint8_t> b;
-    FILE *f = fopen(file.c_str(), "rb");
+    FILE *f = openData(file.c_str());
     if (!f) return false;
     fseek(f, 0, SEEK_END); b.resize((size_t)ftell(f)); fseek(f, 0, SEEK_SET);
     bool ok = fread(b.data(), 1, b.size(), f) == b.size();

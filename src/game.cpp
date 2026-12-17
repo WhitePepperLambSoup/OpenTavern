@@ -191,7 +191,8 @@ void Front::press(float x, float y, bool second, bool finger) {
 }
 void Front::draw(const Scene &was, const Scene &is, float u, int W, int H) {
     auto mix = [&](float a, float b) { return a + (b - a) * u; };
-    g.maker.enlarge = H < 900 && ui.padHelp;
+    g.maker.enlarge = (H < 900 || ui.phone) && ui.padHelp;
+    g.maker.shapeW = W; g.maker.shapeH = H;
     ui.strong = g.strong;
     if (match != g.match) { match = g.match; sawEnd = ui.ending = ui.menu = own = false; ui.open = 0; hovered = 0; }
     if (is.ended && !sawEnd) { sawEnd = ui.ending = true; ui.menu = false; ui.open = 0; }
@@ -260,6 +261,8 @@ void Front::frame(const Input &in, int W, int H, float dt) {
     pan(*b, in.rx * k, in.ry * k);
     if (in.pad || in.lx || in.ly) ui.marks = true; else if (in.mouse || !in.touch.empty()) ui.marks = false;
     padKeys(in.pad, nowMs());
+    if (in.back) { if (ui.ending) ui.ending = false; else if (ui.open) ui.open = 0; else ui.menu = !ui.menu; ui.sure = 0; }
+    if (in.taken) dragging = true;
     if (in.wheel) zoom = std::min(1.5f, std::max(.45f, zoom * powf(.92f, in.wheel)));
     if (in.mouse) { px = in.mx; py = in.my; showPointer = true; cursor = false; }
     if (in.lx || in.ly) {                                       // the pad moves a pointer, faster the further the stick is pushed

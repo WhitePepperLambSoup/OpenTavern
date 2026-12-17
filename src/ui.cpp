@@ -86,11 +86,10 @@ const Ui::Glyph &Ui::glyph(int f, int px, bool bold, uint32_t cp) {
         int w = (int)b.width, h = (int)b.rows;
         if (ax + w + 2 > ATLAS) { ax = 1; ay += ah + 2; ah = 0; }
         if (ay + h + 2 > ATLAS) {                           // full: start over
-            flush();
+            send();
             glyphs.clear(); ax = ay = 1; ah = 0;
         }
         glBindTexture(GL_TEXTURE_2D, atlas);
-        cur = atlas;
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glPixelStorei(GL_UNPACK_ROW_LENGTH, b.pitch);
         if (w && h) glTexSubImage2D(GL_TEXTURE_2D, 0, ax, ay, w, h, GL_RED, GL_UNSIGNED_BYTE, b.buffer);
@@ -135,19 +134,29 @@ void Ui::begin() {
     glBindTexture(GL_TEXTURE_2D, atlas);
     pBindVertexArray(vao);
     cur = atlas; curBlend = 0;
-    batch.clear();
+    batch.clear(); runs.clear();
 }
-void Ui::flush() {
-    if (batch.empty()) return;
+void Ui::flush() {                                              // from here on with another picture or another way of mixing
+    const int from = runs.empty() ? 0 : runs.back().first + runs.back().count, n = (int)batch.size() - from;
+    if (!n) return;
+    if (!runs.empty() && runs.back().tex == cur && runs.back().blend == curBlend) runs.back().count += n;
+    else runs.push_back({cur, curBlend, from, n});
+}
+void Ui::send() {                                               // everything goes to the chip at once: an upload for each change would be a hundred a picture
+    flush();
+    if (runs.empty()) return;
     pBindVertexArray(vao);
-    glBindTexture(GL_TEXTURE_2D, cur);
-    if (curBlend == 1) glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA);
-    else if (curBlend == 2 || curBlend == 4) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
-    else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     pBindBuffer(GL_ARRAY_BUFFER, vb);
     static Stream stream;
-    glDrawArrays(GL_TRIANGLES, stream.put(batch.data(), batch.size() * sizeof(V), sizeof(V)), (int)batch.size());
-    batch.clear();
+    const int at = stream.put(batch.data(), batch.size() * sizeof(V), sizeof(V));
+    for (auto &q : runs) {
+        glBindTexture(GL_TEXTURE_2D, q.tex);
+        if (q.blend == 1) glBlendFunc(GL_DST_COLOR, GL_ONE_MINUS_SRC_ALPHA);
+        else if (q.blend == 2 || q.blend == 4) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+        else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLES, at + q.first, q.count);
+    }
+    batch.clear(); runs.clear();
 }
 void Ui::use(unsigned t, int blend) {
     if ((t && t != cur) || blend != curBlend) flush();      // plain rectangles (0) go with any texture
@@ -575,7 +584,7 @@ void Ui::draw(const Scene &s, float mx, float my, bool pointer, int w, int h, do
         if (unsigned t = image("cursor")) { use(t, 0); quad(mx, my, q * 1.4f, q * 1.4f, 0, 0, 1, 1, 0xFFFFFFFF, 0xFFFFFFFF, 0); }
         else for (int k = 0; k < 2; k++) { float g = k ? 2 * S + 1 : 3.4f * S + 2; uint32_t c = k ? 0xFF30FF60 : 0xC0000000; rect(mx - q / 2, my - g / 2, q, g, c); rect(mx - g / 2, my - q / 2, g, q, c); }
     }
-    flush();
+    send();
     glDisable(GL_BLEND);
 }
 void Ui::loading(float part, const std::string &line, int w, int h) {
@@ -596,22 +605,25 @@ void Ui::loading(float part, const std::string &line, int w, int h) {
     st.h = 'c';
     text(line, st, 0, x, y - 40 * S, bw, 30 * S, 1, 26 * S);
     if (padHelp) keysTable();
-    flush();
+    send();
     glDisable(GL_BLEND);
 }
 float Ui::keysTable() {
     static const char *rows[][2] = {
         {"A / 轻触", "点选、确认"}, {"X", "购买 / 上场"}, {"Y", "暂存"}, {"ZL", "出售"}, {"ZR", "升级卡牌"}, {"R", "刷新酒馆"}, {"L", "升级酒馆"}, {"－", "锁定酒馆"}, {"＋", "准备就绪"}, {"B", "取消 / 关闭"},
         {"左摇杆", "移动光标"}, {"十字键", "跳到下一个目标"}, {"右摇杆 / 拖动", "移动镜头"}, {"按下右摇杆 / 双指", "缩放"}, {"长按", "查看说明"}, {"按下左摇杆", "本页"}, {"＋ 和 － 一起按住", "退出游戏"}};
-    int n = sizeof rows / sizeof *rows, half = (n + 1) / 2;
+    static const char *touch[][2] = {{"轻触", "点选、确认"}, {"长按", "查看说明"}, {"拖动", "移动镜头"}, {"双指", "缩放"}, {"返回键", "本页"}, {"买卡", "点卡牌，再点“购买”"}};
+    const bool bare = phone && !marks;                          // nobody has touched a pad
+    const char *(*const l)[2] = bare ? touch : rows;
+    int n = bare ? sizeof touch / sizeof *touch : sizeof rows / sizeof *rows, half = (n + 1) / 2;
     float lh = 56 * S, w = 1500 * S, h = lh * half + 50 * S, x = (W - w) / 2, y = (H - h) / 2 - 40 * S;
     rect(x, y, w, h, 0xD0081420);
     static Style a, b;
     a.h = 'r'; b.h = 'l';
     for (int i = 0; i < n; i++) {
         float cx = x + (i / half) * w / 2, cy = y + 25 * S + (i % half) * lh;
-        text(rows[i][0], a, 0xFF62C8FF, cx, cy, 340 * S, lh, 1, 32 * S);
-        text(rows[i][1], b, 0xFFFFFFFF, cx + 365 * S, cy, 370 * S, lh, 1, 32 * S);
+        text(l[i][0], a, 0xFF62C8FF, cx, cy, 340 * S, lh, 1, 32 * S);
+        text(l[i][1], b, 0xFFFFFFFF, cx + 365 * S, cy, 370 * S, lh, 1, 32 * S);
     }
     return y + h;
 }
@@ -675,12 +687,12 @@ void Ui::page(float mx, float my, bool pointer) {
     choice(strong ? "电脑水平：高手" : "电脑水平：普通", LEVEL, x + 503 * S, y, 494 * S, 100 * S, mx, my, pointer);
     choice(sure == LEAVE ? "再按一次，退出游戏" : "退出游戏", LEAVE, x + 1003 * S, y, 494 * S, 100 * S, mx, my, pointer);
 }
-void Ui::help(int w, int h) { W = w; H = h; S = H / 1200.0f; begin(); keysTable(); flush(); glDisable(GL_BLEND); }
+void Ui::help(int w, int h) { W = w; H = h; S = H / 1200.0f; begin(); keysTable(); send(); glDisable(GL_BLEND); }
 void Ui::label(const std::string &t, float x, float y, float size, uint32_t c, int w, int h) {
     W = w; H = h; S = H / 1200.0f;
     begin();
     static Style st;
     text(t, st, c, x, y, 0, 0, 1, size);
-    flush();
+    send();
     glDisable(GL_BLEND);
 }

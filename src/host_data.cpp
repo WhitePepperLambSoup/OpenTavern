@@ -8,6 +8,7 @@
 
 namespace fs = std::filesystem;
 
+FILE *(*openData)(const char *) = [](const char *path) { return fopen(path, "rb"); };
 static bool slurp(const std::string &path, std::string &out) {
     std::ifstream f(fs::u8path(path), std::ios::binary);
     if (!f) return false;
@@ -520,7 +521,7 @@ bool Host::saveRules(const std::string &file, const std::set<std::string> &kinds
 }
 bool Host::loadRules(const std::string &file) {
     std::vector<uint8_t> d;
-    if (FILE *f = fopen(file.c_str(), "rb")) {
+    if (FILE *f = openData(file.c_str())) {
         fseek(f, 0, SEEK_END); d.resize((size_t)ftell(f)); fseek(f, 0, SEEK_SET);
         if (fread(d.data(), 1, d.size(), f) != d.size()) d.clear();
         fclose(f);

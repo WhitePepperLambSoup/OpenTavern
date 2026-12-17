@@ -2,6 +2,7 @@
 #pragma once
 #include <algorithm>
 #include "galaxy.h"
+#include <cstdio>
 #include <mutex>
 #include <unordered_map>
 #include <deque>
@@ -17,6 +18,7 @@ struct Xml {
     const std::string *get(const char *k) const { for (auto &a : attr) if (a.first == k) return &a.second; return nullptr; }
 };
 bool xmlParse(const std::string &s, Xml &root);
+extern FILE *(*openData)(const char *path);                       // how the pack, the rules and the trained numbers are opened: an app has them inside its own file
 
 // The game's data tables, merged over all dependencies.
 class Catalog {

@@ -27,11 +27,18 @@
 !/demo/Base.SC2Data/
 !/demo/**/*.galaxy
 !/demo/**/*.xml
+!/android/AndroidManifest.xml
 
 # packs, programs, pictures
 *.pak
 *.rules
 *.nro
+*.apk
+*.aab
+*.dex
+*.so
+*.keystore
+*.jks
 *.nacp
 *.elf
 *.map

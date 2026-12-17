@@ -6,6 +6,11 @@
 #include <cstring>
 #include <zlib.h>
 
+#ifdef __clang__                                                  // four numbers out of two fours
+#define PICK4(a, b, ...) __builtin_shufflevector(a, b, __VA_ARGS__)
+#else
+#define PICK4(a, b, ...) __builtin_shuffle(a, b, I4{__VA_ARGS__})
+#endif
 #define X(T, n) T p##n;
 GLF(X)
 GLMORE(X)
@@ -27,6 +32,9 @@ bool glStart(GetProc gp, std::string &err) {
 #define X(T, n) p##n = (T)gp("gl" #n);
     GLMORE(X)
 #undef X
+#ifdef __ANDROID__
+    pQueryCounter = nullptr;                                    // a chip that works in tiles has no times for parts of a picture
+#endif
     return true;
 }
 
@@ -34,7 +42,7 @@ bool glStart(GetProc gp, std::string &err) {
 double nowMs();
 bool Pak::open(const std::string &path) {
     file = path;
-    if (!(fp = fopen(path.c_str(), "rb"))) return false;
+    if (!(fp = openData(path.c_str()))) return false;
     setvbuf(fp, nullptr, _IONBF, 0);                            // entries are read whole: the small buffer in between only costs (1 KB a call on the Switch)
     uint8_t h[12];
     if (fread(h, 1, 12, fp) != 12 || (memcmp(h, "PAK1", 4) && memcmp(h, "PAK2", 4))) return false;
@@ -111,7 +119,7 @@ void Pak::run() {
 #ifdef __SWITCH__
     svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2D);               // below everything else on this core
 #endif
-    FILE *q = fopen(file.c_str(), "rb");
+    FILE *q = openData(file.c_str());
     if (q) setvbuf(q, nullptr, _IONBF, 0);
     std::vector<uint8_t> b;
     for (size_t i = 0, j; q && i < list.size(); i = j) {
@@ -382,6 +390,11 @@ static const char *FS_B = R"(#version 330 core
 in vec2 uv; in vec4 k; out vec4 o; void main() { if (k.a > 8.0) { float r = length(uv), e = fwidth(r) * 1.2; float s = smoothstep(0.86 - e, 0.86, r) * (1.0 - smoothstep(0.96, 0.96 + e, r)); o = vec4(k.rgb * s, s); return; } float d = max(0.0, 1.0 - length(uv)); o = vec4(k.rgb * d * d * k.a * 2.0, 0.0); if (k.a < 0.0) o = vec4(0.0, 0.0, 0.0, smoothstep(0.0, 0.8, d) * -k.a); })";
 
 unsigned glProgram(const char *v, const char *f, std::string &err) {
+#ifdef __ANDROID__                                                // the same language with another first line, and it wants to know how exact numbers are
+    static const std::string first = "#version 330 core", es = "#version 300 es\nprecision highp float; precision highp int; precision mediump sampler2D; precision mediump sampler2DArray; precision highp sampler2DShadow;";
+    std::string vs = es + (v + first.size()), fs = es + (f + first.size());
+    v = vs.c_str(); f = fs.c_str();
+#endif
     unsigned p = pCreateProgram();
     for (int i = 0; i < 2; i++) {
         unsigned s = pCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
@@ -404,6 +417,9 @@ unsigned glProgram(const char *v, const char *f, std::string &err) {
 // The programs made at the start, the ones that matter most at the end: "tavern ... kinds=1" lists what the surfaces in the pack ask for.
 static const uint32_t USUAL[] = {0x200079, 0x200051, 0x20001c, 0x200039, 0x20005a, 0x20001a, 0x200014, 0x200059, 0x200011, 0x20004a, 0x200019, 0x20000a, 0x1822, 0x1c61, 0x1879, 0x1922, 0x1a78, 0x1838, 0x1842, 0x2258, 0x1862, 0x1802, 0x2278, 0x3258, 0x2002, 0x1258, 0x1278, 0x38, 0x2018, 0x3278, 0x2038,
     paint::NONE | 3, paint::NONE | 2, paint::NONE | 1, paint::NONE};
+static unsigned blocks(uint32_t f) {                              // how the pictures in the pack are compressed; 4 is for phones, made by tools/pack_phone.py
+    return f == 1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : f == 2 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : f == 4 ? 0x93B0 : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+}
 unsigned Render::texture(const std::string &n, int *ow, int *oh) {
     auto i = tex.find(n);
     if (i != tex.end()) { if (ow) *ow = i->second.w; if (oh) *oh = i->second.h; glBindTexture(GL_TEXTURE_2D, i->second.id); return i->second.id; }
@@ -423,7 +439,7 @@ unsigned Render::texture(const std::string &n, int *ow, int *oh) {
             if (lv && w < 8 && h < 8) break;                      // nobody sees the smallest ones, and each costs the Switch driver a buffer of its own
             int sz = std::max(1u, (w + 3) / 4) * std::max(1u, (h + 3) / 4) * (f == 1 ? 8 : 16);
             if (p + sz > e) break;
-            pCompressedTexImage2D(GL_TEXTURE_2D, lv, f == 1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : f == 2 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, w, h, 0, sz, p);
+            pCompressedTexImage2D(GL_TEXTURE_2D, lv, blocks(f), w, h, 0, sz, p);
             p += sz; w = std::max(1u, w / 2); h = std::max(1u, h / 2);
         }
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, std::max(0, lv - 1));
@@ -594,6 +610,33 @@ void Render::stuff(const Part &p, const float lay[5][14], float share, paint::St
     const int ch = (int)l[0];
     o.hole[0][!(b & 64) || ch == 1 || ch == 2 ? 3 : ch == 4 ? 1 : ch == 5 ? 2 : 0] = 1; o.hole[1][0] = l[4]; o.hole[1][1] = l[5];
 }
+#ifdef __ANDROID__
+// Does the chip really read compressed layers? Some take them without an error and then show black. Looks at the smallest level of every layer.
+static bool readable(unsigned layers, int many, int level) {
+    static int good = -1;
+    if (good >= 0) return good;
+    std::string err;
+    unsigned p = glProgram("#version 330 core\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }",
+                           "#version 330 core\nuniform sampler2DArray g; uniform int lv; out vec4 o; void main() { o = vec4(texelFetch(g, ivec3(0, 0, int(gl_FragCoord.x)), lv).rgb, 1.0); }", err), fb, tex, va;
+    if (!p) return good = 1;
+    GLint was = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &was);
+    glGenTextures(1, &tex); glBindTexture(GL_TEXTURE_2D, tex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, many, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    pGenFramebuffers(1, &fb); pBindFramebuffer(GL_FRAMEBUFFER, fb); pFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    pGenVertexArrays(1, &va); pBindVertexArray(va);
+    glViewport(0, 0, many, 1); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST); glDisable(GL_STENCIL_TEST);
+    pUseProgram(p); pUniform1i(pGetUniformLocation(p, "g"), 0); pUniform1i(pGetUniformLocation(p, "lv"), level);
+    pActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D_ARRAY, layers);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    std::vector<uint8_t> o(many * 4);
+    glReadPixels(0, 0, many, 1, GL_RGBA, GL_UNSIGNED_BYTE, o.data());
+    good = 0;
+    for (int i = 0; i < many * 4; i++) if (i % 4 != 3 && o[i] > 3) good = 1;
+    pBindFramebuffer(GL_FRAMEBUFFER, was); glDeleteFramebuffers(1, &fb); glDeleteTextures(1, &tex); pBindVertexArray(0); glDeleteVertexArrays(1, &va); glDeleteProgram(p);
+    return good;
+}
+#endif
 unsigned Render::stack(const std::string &n) {                    // several pictures of one size as the layers of one texture
     auto d = pak->get(n);
     unsigned id = 0;
@@ -605,16 +648,25 @@ unsigned Render::stack(const std::string &n) {                    // several pic
     glGenTextures(1, &id); glBindTexture(GL_TEXTURE_2D_ARRAY, id);
     int lv = 0;
     for (std::vector<uint8_t> b; lv < (int)mips; lv++) {
-        size_t sz = (size_t)std::max(1u, (w + 3) / 4) * std::max(1u, (h + 3) / 4) * (f == 1 ? 8 : 16);
+        size_t sz = f == 5 ? (size_t)w * h * 4 : (size_t)std::max(1u, (w + 3) / 4) * std::max(1u, (h + 3) / 4) * (f == 1 ? 8 : 16);
         if (at + sz > one) break;
         b.clear();
         for (uint32_t k = 0; k < many; k++) b.insert(b.end(), d.begin() + 24 + k * one + at, d.begin() + 24 + k * one + at + sz);
-        pCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, lv, f == 1 ? GL_COMPRESSED_RGBA_S3TC_DXT1_EXT : f == 2 ? GL_COMPRESSED_RGBA_S3TC_DXT3_EXT : GL_COMPRESSED_RGBA_S3TC_DXT5_EXT, w, h, many, 0, (int)b.size(), b.data());
+#ifdef __ANDROID__
+        if (f == 5) glTexImage3D(GL_TEXTURE_2D_ARRAY, lv, GL_RGBA8, w, h, many, 0, GL_RGBA, GL_UNSIGNED_BYTE, b.data()); else
+#endif
+        pCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, lv, blocks(f), w, h, many, 0, (int)b.size(), b.data());
         at += sz; w = std::max(1u, w / 2); h = std::max(1u, h / 2);
     }
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, std::max(0, lv - 1));
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, lv > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+#ifdef __ANDROID__
+    if (f == 4 && !readable(id, many, lv - 1)) {                  // then the same without compression
+        std::string q = "flat" + n.substr(n.find('/'));
+        if (pak->has(q)) { glDeleteTextures(1, &id); plain = true; return stack(q); }
+    }
+#endif
     return id;
 }
 bool Render::terrain(std::string &err) {
@@ -734,7 +786,11 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     auto lamp = [] {                                              // what lies outside is lit
         const float far_[4] = {1, 1, 1, 1};
+#ifdef __ANDROID__                                                // not every phone knows borders: the edge of the shadow picture stays empty instead
+        (void)far_; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+#else
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER); glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, far_);
+#endif
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
     };
     lamp();
@@ -880,6 +936,7 @@ std::string Render::story() const {
     char t[500];
     snprintf(t, sizeof t, "%d models, %d not readable, %zu pictures; main programs %.0f ms, %zu others %.0f ms, %d failed%s%s; card %.0f ms for %.0f MB, unpacking %.0f ms, %.0f ms waited for it, handing over %.0f ms; %d models needed early, %.0f ms, %d entries read alone", (int)models.size(), broken, tex.size(), coreMs, shop.made.size() - 1, shop.ms, shop.failed, shop.failed ? ": " : "", shop.first.substr(0, 120).c_str(),
         pak->card, pak->got / 1e6, pak->unpack, pak->late, sendMs, sudden, suddenMs, pak->alone);
+    if (plain) return std::string(t) + "; ground without compression";
     return t;
 }
 void Render::patch(std::vector<float> &v, std::vector<Stain> &to, const Splat &s, float px, float py, float turn, float scale, const float *hue, uint32_t who) const {     // ground pictures follow the ground in half-unit steps
@@ -1045,9 +1102,9 @@ void Render::pose(const Model &m, const Seq *s, float ms, float *out, std::vecto
         for (int r = 0; r < 4; r++) k[r] = all(v[r * 3]) * o[0] + all(v[r * 3 + 1]) * o[1] + all(v[r * 3 + 2]) * o[2];
         if (grow) for (int r = 0; r < 3; r++) { V4 q2 = k[r] * k[r]; *grow = std::max(*grow, q2[0] + q2[1] + q2[2]); }
         k[3] += o[3];
-        V4 ab = __builtin_shuffle(k[0], k[1], I4{0, 4, 1, 5}), cd = __builtin_shuffle(k[2], k[3], I4{0, 4, 1, 5}), ef = __builtin_shuffle(k[0], k[1], I4{2, 6, 3, 7}), gh = __builtin_shuffle(k[2], k[3], I4{2, 6, 3, 7});
+        V4 ab = PICK4(k[0], k[1], 0, 4, 1, 5), cd = PICK4(k[2], k[3], 0, 4, 1, 5), ef = PICK4(k[0], k[1], 2, 6, 3, 7), gh = PICK4(k[2], k[3], 2, 6, 3, 7);
         V4u *e = (V4u *)(out + i * 12);                          // turned on its side: one row for each of x, y, z
-        e[0] = __builtin_shuffle(ab, cd, I4{0, 1, 4, 5}); e[1] = __builtin_shuffle(ab, cd, I4{2, 3, 6, 7}); e[2] = __builtin_shuffle(ef, gh, I4{0, 1, 4, 5});
+        e[0] = PICK4(ab, cd, 0, 1, 4, 5); e[1] = PICK4(ab, cd, 2, 3, 6, 7); e[2] = PICK4(ef, gh, 0, 1, 4, 5);
         float *g = &world[i * 12];
         for (int r = 0; r < 4; r++) { g[r * 3] = o[r][0]; g[r * 3 + 1] = o[r][1]; g[r * 3 + 2] = o[r][2]; }
     }
@@ -1561,6 +1618,9 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2, 4);
+#ifdef __ANDROID__
+        glEnable(GL_SCISSOR_TEST); glScissor(2, 2, shadowSize - 4, shadowSize - 4);
+#endif
         items.clear();
         for (auto &d : dr) if (d.hue[3] >= .5f) for (size_t pi = 0; pi < d.m->parts.size(); pi++) if (d.m->parts[pi].cast >= 0)
             items.push_back({(uint64_t)d.m->parts[pi].cast << 60 | (uint64_t)(d.m - models.data()) << 40 | (uint64_t)pi << 32 | (uint32_t)(&d - dr.data()), &d, (int)pi});
@@ -1576,6 +1636,9 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         }
         pActiveTexture(GL_TEXTURE0);
         glDisable(GL_POLYGON_OFFSET_FILL);
+#ifdef __ANDROID__
+        glDisable(GL_SCISSOR_TEST);
+#endif
     }
     meter.done(Meter::SHADOW);
     glFlush();                                                    // the chip has something to do while this thread waits for the window

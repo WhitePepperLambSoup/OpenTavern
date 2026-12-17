@@ -51,6 +51,7 @@ using SceneP = std::shared_ptr<const Scene>;
 
 struct SceneMaker {
     std::atomic<bool> enlarge{false};                 // the screen is small: larger buttons
+    std::atomic<int> shapeW{16}, shapeH{9};           // of the picture: corners are where the screen has them
     void widen(Scene &s) const;
     void spread(Scene &s) const;                                // room for the two army values between the faces
     void forget() { sparks.clear(); held.clear(); cache.clear(); auras.clear(); }       // before another match

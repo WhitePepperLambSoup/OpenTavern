@@ -14,7 +14,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: No game files
         run: |
-          if git ls-files | grep -vE '^docs/(heroes|tavern|armies|battle)\.jpg$' | grep -iE '\.(sc2[a-z]*|s2m[ahi]|m3a?|dds|tga|ogg|wav|mp3|ttf|ttc|otf|pak|rules|nro|elf|exe|png|jpe?g|bmp|gif)$'; then exit 1; fi
+          if git ls-files | grep -vE '^docs/(heroes|tavern|armies|battle)\.jpg$' | grep -iE '\.(sc2[a-z]*|s2m[ahi]|m3a?|dds|tga|ogg|wav|mp3|ttf|ttc|otf|pak|rules|net|nro|apk|aab|dex|so|keystore|jks|elf|exe|png|jpe?g|bmp|gif)$'; then exit 1; fi
       - name: Build
         run: |
           mkdir -p work

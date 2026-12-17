@@ -22,6 +22,8 @@ public:
     void loading(float part, const std::string &line, int W, int H);
     void help(int W, int H);                                    // what the pad and touch do
     bool padHelp = false;                                       // also on the loading screen
+    bool phone = false;                                         // a small screen, however many dots it has, and usually no pad
+    bool small() const { return H < 900 || phone; }
     template <class F> void each(F f) const { for (auto &b : boxes) if (b.button && b.w > 2 && (!open || b.control < 0) && ((!menu && !ending) || b.control >= PAGE)) f(b.x, b.y, b.w, b.h); }
     void label(const std::string &t, float x, float y, float size, uint32_t argb, int W, int H);    // own small notes
     std::set<std::string> missing;                          // images the map asked for that the pack does not have
@@ -66,7 +68,9 @@ private:
     void begin();
     float keysTable();                                      // returns where it ends
     void page(float mx, float my, bool pointer);
-    void flush();
+    struct Run { unsigned tex; int blend, first, count; };                 // one after the other, all out of one upload
+    std::vector<Run> runs;
+    void flush(), send();
     void use(unsigned t, int blend);
     void quad(float x, float y, float w, float h, float u0, float v0, float u1, float v1, uint32_t top, uint32_t bot, float mode, float rot = 0);
     void rect(float x, float y, float w, float h, uint32_t argb) { use(0, 0); quad(x, y, w, h, 0, 0, 1, 1, argb, argb, 2); }
@@ -81,5 +85,4 @@ private:
     void grow(const Scene &s);
     const Style &styleOf(const SUi &u);
     std::string marked(const std::string &t) const;
-    bool small() const { return H < 900; }
 };
