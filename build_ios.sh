@@ -34,7 +34,7 @@ wait
 [ "$(ls "$O"/obj/*.o | wc -l)" -eq 29 ] || { echo "not everything was compiled"; exit 1; }       # a part that failed left no .o behind
 
 "${CXX[@]}" "$O"/obj/*.o -o "$A/OpenTavern" -dead_strip -lz \
-    -framework UIKit -framework Foundation -framework OpenGLES -framework QuartzCore -framework AudioToolbox -framework AVFoundation -framework GameController
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework OpenGLES -framework QuartzCore -framework AudioToolbox -framework AVFoundation -framework GameController
 xcrun dsymutil "$A/OpenTavern" -o "$O/OpenTavern.app.dSYM"
 xcrun strip -S "$A/OpenTavern"
 SDKVERSION=$(xcrun -sdk $SDK --show-sdk-version)
