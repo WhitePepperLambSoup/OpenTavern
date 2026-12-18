@@ -102,8 +102,13 @@ def main():
     with open(os.path.join(work, "cert.pem"), "w") as f: f.write(pem(cer))
     rc = os.environ.get("RCODESIGN") or shutil.which("rcodesign") or os.path.join(HERE, "work", "ios", "tools", "bin", "rcodesign.exe")
     if not os.path.exists(rc) and not shutil.which(rc): stop("rcodesign not found")
-    r = subprocess.run([rc, "sign", "--pem-file", key, "--pem-file", os.path.join(work, "cert.pem"), "--entitlements-xml-file", os.path.join(work, "entitlements.plist"), app], capture_output=True, text=True)
+    # rcodesign reads a colon in this setting as the start of the part of the app it is for, so a drive letter makes it pass the entitlements by
+    # without a word (also behind "main:"): the name is given without a folder, from the folder it is in
+    r = subprocess.run([rc, "sign", "--pem-file", os.path.abspath(key), "--pem-file", "cert.pem", "--team-name", team, "--entitlements-xml-file", "entitlements.plist", os.path.abspath(app)],
+                       capture_output=True, text=True, cwd=work)
     if r.returncode: stop("signing failed:\n" + (r.stderr or r.stdout)[-3000:])
+    r = subprocess.run([rc, "print-signature-info", os.path.join(app, "OpenTavern")], capture_output=True, text=True)
+    if "Entitlements" not in r.stdout or keep["application-identifier"] not in r.stdout: stop("the signature lacks the entitlements:\n" + r.stdout[-3000:])
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with zipfile.ZipFile(a.out, "w", allowZip64=True) as z:      # the game's files are compressed already
