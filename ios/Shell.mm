@@ -2,6 +2,7 @@
 // src/main_ios.cpp is the game's half. build_ios.sh puts both together with ios/Info.plist.
 #define GLES_SILENCE_DEPRECATION 1
 #import <UIKit/UIKit.h>
+#include <atomic>
 #import <QuartzCore/QuartzCore.h>
 #import <OpenGLES/EAGL.h>
 #import <OpenGLES/EAGLDrawable.h>
@@ -122,12 +123,20 @@ static void pads(void) {
     }
     return self;
 }
+static std::atomic<int> maxLines{1080};                     // the chosen picture quality says how many lines are worth their cost
+static __weak UIView *theView;
+void shellLines(int most) {
+    if (maxLines.exchange(most) == most) return;
+    dispatch_async(dispatch_get_main_queue(), ^{ [theView setNeedsLayout]; });
+}
 - (void)layoutSubviews {
     [super layoutSubviews];
+    theView = self;
     const CGSize b = self.bounds.size;
     if (b.width < 1 || b.height < 1) return;
     const CGFloat most = self.window.screen ? self.window.screen.nativeScale : UIScreen.mainScreen.nativeScale;
-    const CGFloat s = MIN(most, 1080 / b.height);              // more lines than that cost the chip without being seen
+    const int lines = maxLines;
+    const CGFloat s = lines > 0 ? MIN(most, lines / b.height) : most;
     if (fabs(self.contentScaleFactor - s) > .001) self.contentScaleFactor = s;
     tavernWindow((int)lround(b.width * s), (int)lround(b.height * s));
 }

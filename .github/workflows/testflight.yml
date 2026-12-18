@@ -69,7 +69,7 @@ jobs:
           [ "$status" -eq 0 ] || { tail -60 build/archive.log; exit "$status"; }
           app=build/OpenTavern.xcarchive/Products/Applications/OpenTavern.app
           codesign --force --sign - --timestamp=none "$app"      # replaced by the real signature when it is exported
-          for k in CFBundleIdentifier CFBundleDisplayName CFBundleShortVersionString CFBundleVersion CFBundleIconName MinimumOSVersion DTSDKName; do
+          for k in CFBundleIdentifier CFBundleDisplayName CFBundleShortVersionString CFBundleVersion CFBundleIcons:CFBundlePrimaryIcon:CFBundleIconName MinimumOSVersion DTSDKName; do
             echo "$k: $(/usr/libexec/PlistBuddy -c "Print :$k" "$app/Info.plist")"
           done
           test -f "$app/PrivacyInfo.xcprivacy" && test -f "$app/Assets.car"

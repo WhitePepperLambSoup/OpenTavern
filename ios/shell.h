@@ -27,6 +27,7 @@ void shellSound(int on);
 int shellHeat(void);                                    // 0 cool to 3 critical, as the system judges it
 void shellSorry(const char *title, const char *text);   // a message with one button, which ends the app
 void shellLeave(void);
+void shellLines(int most);                              // at most this many lines of pixels from now on, 0: as many as the screen has
 
 #ifdef __cplusplus
 }

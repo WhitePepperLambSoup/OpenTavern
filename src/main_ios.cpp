@@ -16,6 +16,7 @@
 #include <os/proc.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <unistd.h>
 
 static_assert(PAD_A == Input::A && PAD_B == Input::B && PAD_X == Input::X && PAD_Y == Input::Y && PAD_L == Input::L && PAD_R == Input::R && PAD_ZL == Input::ZL && PAD_ZR == Input::ZR, "pad");
@@ -162,6 +163,8 @@ extern "C" void tavernMix(int16_t *out, int frames) {
 
 // ---------------------------------------------------------------- display
 static unsigned fbo, color, depth;
+static unsigned msFbo, msColor, msDepth;                       // the picture with several samples a pixel, folded into fbo when shown
+static int samples = 0, samplesHave = 0;
 static int W = 1280, H = 720;
 static bool astc = true;
 static bool display() {
@@ -190,7 +193,7 @@ static bool window(bool wait) {
             continue;
         }
         sys.parked = false;
-        if (sys.turn != sys.turnHave && sys.wide > 0 && sys.high > 0) {
+        if ((sys.turn != sys.turnHave || samples != samplesHave) && sys.wide > 0 && sys.high > 0) {
             const int turn = sys.turn;
             l.unlock();
             int w = 0, h = 0;
@@ -202,10 +205,28 @@ static bool window(bool wait) {
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth);
                 st = glCheckFramebufferStatus(GL_FRAMEBUFFER);
             }
+            int ms = 0;
+            if (st == GL_FRAMEBUFFER_COMPLETE && samples > 0) {
+                GLint most = 0;
+                glGetIntegerv(GL_MAX_SAMPLES, &most);
+                ms = std::min(samples, (int)most);
+                if (!msFbo) { glGenFramebuffers(1, &msFbo); glGenRenderbuffers(1, &msColor); glGenRenderbuffers(1, &msDepth); }
+                glBindRenderbuffer(GL_RENDERBUFFER, msColor); glRenderbufferStorageMultisample(GL_RENDERBUFFER, ms, GL_RGBA8, w, h);
+                glBindRenderbuffer(GL_RENDERBUFFER, msDepth); glRenderbufferStorageMultisample(GL_RENDERBUFFER, ms, GL_DEPTH24_STENCIL8, w, h);
+                glBindFramebuffer(GL_FRAMEBUFFER, msFbo);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msColor);
+                glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, msDepth);
+                const GLenum s2 = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+                if (s2 != GL_FRAMEBUFFER_COMPLETE) { say("no picture with %d samples: %x", ms, s2); ms = 0; }
+            } else if (msFbo) {                                 // the memory of the samples is not kept when they are not wanted
+                glBindRenderbuffer(GL_RENDERBUFFER, msColor); glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, 1, 1);
+                glBindRenderbuffer(GL_RENDERBUFFER, msDepth); glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, 1, 1);
+            }
             l.lock();
             sys.turnHave = turn;                                // tried; the next change of size tries again
+            samplesHave = samples;
             sys.have = st == GL_FRAMEBUFFER_COMPLETE;
-            if (sys.have) { W = w; H = h; glScreen = fbo; say("window %dx%d", w, h); } else say("no window: %x, %dx%d", st, w, h);
+            if (sys.have) { W = w; H = h; glScreen = ms ? msFbo : fbo; say("window %dx%d, %d samples a pixel", w, h, ms ? ms : 1); } else say("no window: %x, %dx%d", st, w, h);
             continue;
         }
         if (sys.have) return true;
@@ -214,7 +235,12 @@ static bool window(bool wait) {
     }
 }
 static bool show() {
-    static const GLenum gone[] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
+    static const GLenum gone[] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT}, all[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
+    if (glScreen == msFbo && msFbo) {                           // the samples folded into the picture that is shown, then forgotten
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, msFbo); glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbo);
+        glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 3, all);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, gone);           // the chip need not write them out
     if (shellPresent(color)) return true;
@@ -321,6 +347,9 @@ static void play(std::string args) {
         show();
     };
     guard.start([] { watch(); });
+    uint64_t mem = 0;                                           // a device with plenty of memory has a strong chip too: a sharper picture to begin with
+    size_t len = sizeof mem;
+    if (!sysctlbyname("hw.memsize", &mem, &len, nullptr, 0) && mem >= (6ull << 30)) g.picture = 2;
     g.start(dir, "");                                           // the rules on a second core while this one fills the graphics memory
     f.r.later = true;
     if (!f.init(dir + "/tavern.pak", [](const char *n) { return dlsym(RTLD_DEFAULT, n); }, err, loading)) { sorry("图形初始化失败", err); return end(false); }
@@ -339,7 +368,7 @@ static void play(std::string args) {
     say("game running after %.1f s, memory %zu MB, %zu MB left", (nowMs() - t0) / 1000, memUsed(), memLeft());
     f.pak.playing = true;
     double prev = nowMs(), noted = prev, sum = 0, worst = 0, waited = 0, drawing = 0;
-    int frames = 0, heavy = 0;
+    int frames = 0, heavy = 0, picture = -1;
     uint64_t seen = 0;
     struct { double from, frame = 0, wait = 0, up = 0, patience = 6000; int n = 0, calm = 0; } ease;       // how easy the picture is made: looked at every half second, in both directions
     ease.from = prev;
@@ -361,6 +390,13 @@ static void play(std::string args) {
         prev = n;
         if (fast) { static bool there; if (!there) { there = g.h.now >= fast * 1000ll; g.speed = there ? 1 : 60; if (there) say("test: arrived at game second %lld", (long long)g.h.now / 1000); } }
         Input in = input();
+        if (g.picture != picture) {                             // the chosen quality: how many lines, and samples a pixel
+            static const int lines[4] = {720, 1080, 0, 0};
+            picture = g.picture;
+            shellLines(lines[picture & 3]);
+            samples = picture == 3 ? 4 : 0;
+            say("picture quality %d: %s lines, %d samples a pixel", picture, lines[picture & 3] ? std::to_string(lines[picture & 3]).c_str() : "all the", samples ? samples : 1);
+        }
         if (!f.r.whole()) {                                     // what the first picture did not need
             f.r.load(3, err);
             if (f.r.whole()) say("everything there after %.1f s, memory %zu MB, %zu MB left, gl error %x: %s", (nowMs() - t0) / 1000, memUsed(), memLeft(), glGetError(), f.r.story().c_str());
@@ -382,7 +418,7 @@ static void play(std::string args) {
             int to = f.r.step;
             if (frame > 28 && wait > frame * .35) to += frame > 50 ? 2 : 1;                  // the chip is what everybody waits for
             ease.calm = frame < 20 ? ease.calm + (int)(n - ease.from) : 0;
-            if (to == f.r.step && to && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
+            if (to == f.r.step && to > f.r.best && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
             to = std::min(to, (int)Render::STEPS);
             if (to != f.r.step) {
                 if (to > f.r.step) { ease.calm = 0; if (ease.up && n - ease.up < 15000) ease.patience = std::min(120000., ease.patience * 2); }     // the last step back was too early

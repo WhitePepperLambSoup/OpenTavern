@@ -384,7 +384,7 @@ static void play(std::string args) {
             int to = f.r.step;
             if (frame > 28 && wait > frame * .35) to += frame > 50 ? 2 : 1;                  // the chip is what everybody waits for
             ease.calm = frame < 20 ? ease.calm + (int)(n - ease.from) : 0;
-            if (to == f.r.step && to && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
+            if (to == f.r.step && to > f.r.best && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
             to = std::min(to, (int)Render::STEPS);
             if (to != f.r.step) {
                 if (to > f.r.step) { ease.calm = 0; if (ease.up && n - ease.up < 15000) ease.patience = std::min(120000., ease.patience * 2); }     // the last step back was too early

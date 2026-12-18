@@ -473,7 +473,7 @@ int main(int argc, char **argv) {
             int to = f.r.step;
             if (frame > 38 && its) to += frame > 60 ? 2 : 1;
             ease.calm = (timed > 0 ? busy < 17 : frame < 20) && frame < 34 ? ease.calm + (int)(n - ease.from) : 0;
-            if (to == f.r.step && to && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
+            if (to == f.r.step && to > f.r.best && ease.calm > ease.patience) { to--; ease.up = n; ease.calm = 0; }
             if (to > Render::STEPS) to = Render::STEPS;
             if (to != f.r.step) {
                 if (to > f.r.step) { ease.calm = 0; if (ease.up && n - ease.up < 15000) ease.patience = std::min(120000., ease.patience * 2); }     // the last step back was too early

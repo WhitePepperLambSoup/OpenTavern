@@ -15,9 +15,9 @@ public:
     int open = 0;                                           // the list whose entries are shown
     bool menu = false, marks = false;                       // the port's own page: keys, and the map's pages that a keyboard would open with F4 to F8; marks: pad names on buttons
     bool ending = false;                                    // the match is over: how it went, and what next
-    bool strong = true;                                     // the trained computer players, else the simpler ones
+    int level = 3, picture = 1, effects = 1;                // the computer players' level, picture quality and effects, as Game has them
     int sure = 0;                                           // the choice that is asked a second time
-    enum { PAGE = 1 << 20, AGAIN = PAGE + 200, WATCH, LEAVE, LEVEL };                                // its buttons: this + the key
+    enum { PAGE = 1 << 20, AGAIN = PAGE + 200, WATCH, LEAVE, LEVEL, PICTURE, EFFECTS };                                // its buttons: this + the key
     bool tipAt(float x, float y) const;                     // is there something to explain here
     void loading(float part, const std::string &line, int W, int H);
     void help(int W, int H);                                    // what the pad and touch do

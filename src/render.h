@@ -40,16 +40,26 @@ public:
     Crew crew;                                                                  // the second core for bones and particles
     double spent[8] = {};                                                       // ms since the log asked last: bones, waiting for particles, drawing the ground, drawing units, waiting for the window, shadows, drawing particles, all of frame()
     int dustMost = 5000;                                                        // beyond that many particles new ones come one at a time
-    int step = 0;                                                               // how much easier than the best picture it is made for the graphics chip
-    static const int STEPS = 8;
+    int step = 0;                                                               // how much easier than the standard best picture it is made for the graphics chip; below 0 finer still
+    static const int STEPS = 8, FINEST = -2;
+    int best = 0;                                                               // the finest step the chosen picture quality allows
+    float dustTimes = 1;                                                        // the chosen amount of effects
+    const char *choose(int picture, int effects) {                              // the player's choice: 0 smooth .. 3 finest; 0 few .. 2 many effects
+        static const int top[4] = {3, 0, -1, -2};
+        static const float dust[3] = {.5f, 1, 2.5f};
+        best = top[picture < 0 ? 0 : picture > 3 ? 3 : picture];
+        dustTimes = dust[effects < 0 ? 0 : effects > 2 ? 2 : effects];
+        return ease(best);
+    }
     const char *ease(int n) {                                                   // what is hardly seen goes first
-        static const struct { float coarse; int shadow, dust; float scale; bool fine, shade; const char *name; } k[STEPS + 1] = {
+        static const struct { float coarse; int shadow, dust; float scale; bool fine, shade; const char *name; } k[STEPS + 1 - FINEST] = {
+            {.5f, 4096, 8000, 1, true, true, "the finest models and shadows"}, {.7f, 4096, 6000, 1, true, true, "finer models and shadows"},
             {1, 2048, 5000, 1, true, true, "everything"}, {1.7f, 2048, 5000, 1, true, true, "simpler models"}, {2.2f, 1024, 5000, 1, true, true, "shadows at half size"}, {2.5f, 1024, 2500, 1, true, true, "fewer particles"},
             {2.5f, 1024, 2500, .85f, true, true, "the world at 85% of the size"}, {2.5f, 1024, 2000, .85f, false, true, "simple ground"}, {2.5f, 1024, 2000, .7f, false, true, "the world at 70% of the size"},
             {3, 1024, 1500, .7f, false, false, "simple shadows"}, {3, 1024, 1500, .5f, false, false, "the world at half size"}};
-        step = n < 0 ? 0 : n > STEPS ? STEPS : n;
-        auto &q = k[step];
-        coarse = q.coarse; shadowSize = q.shadow; dustMost = q.dust; small.scale = q.scale; fine = q.fine; shadowOn = q.shade && shadowCan;
+        step = n < best ? best : n > STEPS ? STEPS : n;
+        auto &q = k[step - FINEST];
+        coarse = q.coarse; shadowSize = q.shadow; dustMost = (int)(q.dust * dustTimes); small.scale = q.scale; fine = q.fine; shadowOn = q.shade && shadowCan;
         return q.name;
     }
 

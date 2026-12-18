@@ -17,25 +17,54 @@ bool Game::loadNow(const std::string &work, const std::string &src) {
     mind = brain::attach(h);                                 // the trained computer player: brain.net beside the map data, without it the written rules play
     if (auto n = std::make_shared<brain::Net>(); n->load(h.options.count("brain") ? h.options["brain"] : work + "/brain.net")) { mind->nets.push_back(n); mind->dice = h.seed | 1; }
     if (note) note(mind->nets.empty() ? "computer players: written rules, no usable brain.net" : mind->map.good ? "computer players: brain.net" : "computer players: written rules, brain.net does not fit this version of the map");
-    if (mind->nets.empty() || !mind->map.good) strong = false;
-    else if (!match && !h.options.count("ai.net") && !h.bankDir.empty()) {
-        int on = 1;
-        if (FILE *f = fopen((h.bankDir + "/computer.txt").c_str(), "r")) { if (fscanf(f, "%d", &on) != 1) on = 1; fclose(f); }
-        strong = on != 0;
-        h.options["ai.net"] = on ? "1" : "0";
-    }
+    canThink = !mind->nets.empty() && mind->map.good;
+    if (!match && !h.bankDir.empty()) readSettings();
+    if (!canThink && level > 1) level = 1;
+    if (!match && !h.options.count("ai.net")) levelOptions(h, level);
+    if (!match) { maker.reach = effects == 0 ? 35.f : effects == 2 ? 65.f : 45.f; maker.sparksMost = effects == 0 ? 200 : effects == 2 ? 1000 : 400; }
     if (looksReady) maker.listen(h);
     h.begin();
     return true;
 }
-void Game::setStrong(bool on) {
-    post([this, on](Host &h) {
-        if (!mind || mind->nets.empty() || !mind->map.good) return;
-        strong = on;
-        h.options["ai.net"] = on ? "1" : "0";
-        if (note) note(on ? "computer players: trained" : "computer players: written rules");
-        if (h.bankDir.empty()) return;
-        if (FILE *f = fopen((h.bankDir + "/computer.txt").c_str(), "w")) { fprintf(f, "%d\n", on ? 1 : 0); fclose(f); }
+// The computer players' level, as options their script reads at every decision: easy plays the written rules with chance and late
+// upgrades, normal the written rules, hard the trained network with some chance, expert the network as it is.
+void Game::levelOptions(Host &h, int n) {
+    static const char *easy[][2] = {{"ai.learned", "0"}, {"ai.noise", "60"}, {"ai.whim", "600"}, {"ai.l2", "3"}, {"ai.l3", "6"}, {"ai.l4", "9"}, {"ai.l5", "11"}, {"ai.l6", "13"}};
+    for (auto &e : easy) if (n == 0) h.options[e[0]] = e[1]; else h.options.erase(e[0]);
+    h.options["ai.net"] = n >= 2 ? "1" : "0";
+    if (n == 2) h.options["ai.heat"] = "60"; else h.options.erase("ai.heat");
+}
+void Game::readSettings() {                                         // settings.txt, or computer.txt of the versions before
+    int c = -1;
+    if (FILE *f = fopen((h.bankDir + "/settings.txt").c_str(), "r")) {
+        char k[32]; int v;
+        while (fscanf(f, " %31[^=]=%d", k, &v) == 2) {
+            const std::string s = k;
+            if (s == "computer") c = v; else if (s == "picture") picture = std::max(0, std::min(3, v)); else if (s == "effects") effects = std::max(0, std::min(2, v));
+        }
+        fclose(f);
+    } else if (FILE *f = fopen((h.bankDir + "/computer.txt").c_str(), "r")) { int on; if (fscanf(f, "%d", &on) == 1) c = on ? 3 : 1; fclose(f); }
+    if (c >= 0) level = std::max(0, std::min(3, c));
+}
+void Game::writeSettings() {
+    if (h.bankDir.empty()) return;
+    if (FILE *f = fopen((h.bankDir + "/settings.txt").c_str(), "w")) { fprintf(f, "computer=%d\npicture=%d\neffects=%d\n", (int)level, (int)picture, (int)effects); fclose(f); }
+}
+void Game::setLevel(int n) {
+    post([this, n](Host &h) {
+        level = canThink ? (n + 4) % 4 : (n + 2) % 2;
+        levelOptions(h, level);
+        static const char *name[] = {"easy", "normal", "hard", "expert"};
+        if (note) note(std::string("computer players: ") + name[level]);
+        writeSettings();
+    });
+}
+void Game::setLook(int p, int e) {
+    picture = (p + 4) % 4; effects = (e + 3) % 3;
+    post([this](Host &) {
+        maker.reach = effects == 0 ? 35.f : effects == 2 ? 65.f : 45.f;
+        maker.sparksMost = effects == 0 ? 200 : effects == 2 ? 1000 : 400;
+        writeSettings();
     });
 }
 // Another match: everything the last one made goes, the player's settings and saved things stay.
@@ -150,7 +179,9 @@ void Front::press(float x, float y, bool second, bool finger) {
     if (c >= Ui::AGAIN) {                                       // the port's own choices; from the page of the keys they are asked twice
         g.sound.play("UI_ActionButtonSelect");
         if (c == Ui::WATCH) { ui.ending = false; return; }
-        if (c == Ui::LEVEL) { g.setStrong(!g.strong); ui.sure = 0; return; }
+        if (c == Ui::LEVEL) { g.setLevel(g.level + 1); ui.sure = 0; return; }
+        if (c == Ui::PICTURE) { g.setLook(g.picture + 1, g.effects); ui.sure = 0; return; }
+        if (c == Ui::EFFECTS) { g.setLook(g.picture, g.effects + 1); ui.sure = 0; return; }
         if (!ui.ending && ui.sure != c) { ui.sure = c; return; }
         if (c == Ui::AGAIN) { g.renewing = true; renewAt = nowMs(); } else leave = true;
         ui.menu = ui.ending = false; ui.sure = 0;
@@ -193,7 +224,8 @@ void Front::draw(const Scene &was, const Scene &is, float u, int W, int H) {
     auto mix = [&](float a, float b) { return a + (b - a) * u; };
     g.maker.enlarge = (H < 900 || ui.phone) && ui.padHelp;
     g.maker.shapeW = W; g.maker.shapeH = H;
-    ui.strong = g.strong;
+    ui.level = g.level; ui.picture = g.picture; ui.effects = g.effects;
+    if (g.picture != looked[0] || g.effects != looked[1]) { looked[0] = g.picture; looked[1] = g.effects; if (g.note) g.note(std::string("picture: ") + r.choose(looked[0], looked[1])); }
     if (match != g.match) { match = g.match; sawEnd = ui.ending = ui.menu = own = false; ui.open = 0; hovered = 0; }
     if (is.ended && !sawEnd) { sawEnd = ui.ending = true; ui.menu = false; ui.open = 0; }
     bool jump = hypotf(is.cx - was.cx, is.cy - was.cy) > 12;

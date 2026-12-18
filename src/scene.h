@@ -73,6 +73,8 @@ struct SceneMaker {
     std::unordered_map<int32_t, const std::vector<Link> *> auras;               // behaviour -> models worn while it lasts
     struct Spark { SThing t; int64_t t0; float len; bool hold = false; };
     std::vector<Spark> sparks;
+    float reach = 45;                                                           // effects further from the view centre are left out
+    size_t sparksMost = 400;                                                    // one-shot effect models at a time
     int64_t ids = 1ll << 40;
     void load(const std::function<std::string(const char *)> &text);
     void listen(Host &h);                             // hook into the rules

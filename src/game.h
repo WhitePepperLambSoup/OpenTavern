@@ -28,8 +28,11 @@ public:
     void stop();
     std::atomic<bool> renewing{false};                          // another match is asked for and being made ready
     std::atomic<int> match{0};                                  // how many there were before
-    std::atomic<bool> strong{true};                             // the computer players: trained, or the simpler written rules
-    void setStrong(bool on);                                    // from now on, and remembered
+    std::atomic<int> level{3};                                  // the computer players: 0 easy, 1 normal (the written rules), 2 hard, 3 expert (the trained network)
+    std::atomic<int> picture{1}, effects{1};                    // the player's choice: picture 0 smooth, 1 standard, 2 sharp, 3 finest; effects 0 few, 1 standard, 2 many
+    std::atomic<bool> canThink{false};                          // brain.net is there and fits the map: hard and expert can be had
+    void setLevel(int n);                                       // from now on, and remembered
+    void setLook(int picture, int effects);                     // remembered; the front shows it
     void post(std::function<void(Host &)> f) { std::lock_guard<std::mutex> l(m); todo.push_back(std::move(f)); }
     bool scenes(SceneP &was, SceneP &is) { std::lock_guard<std::mutex> l(m); was = a; is = b; return (bool)b; }
 
@@ -42,6 +45,9 @@ private:
     std::shared_ptr<brain::Brain> mind;                         // the trained computer player
     bool steer = false;
     void again();
+    void levelOptions(Host &h, int n);
+    void readSettings();
+    void writeSettings();
     void commands();
     void camera();
     void publish();
@@ -92,5 +98,6 @@ private:
     float sx = 0, sy = 0, lastX = 0, lastY = 0, pinch = 0, ox = 0, oy = 0;
     double downAt = 0, ownAt = 0;
     int fingers = 0;
+    int looked[2] = {-1, -1};                                   // the picture quality and effects the renderer was set to
     void pan(const Scene &s, float dx, float dy);
 };

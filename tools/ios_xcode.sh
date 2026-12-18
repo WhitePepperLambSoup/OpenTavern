@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 
 P=ios/Info.xcode.plist                                          # Xcode adds the platform, the SDK and the lowest iOS itself
 sed -e 's/@VERSION@/$(MARKETING_VERSION)/' -e 's/@BUILD@/$(CURRENT_PROJECT_VERSION)/' ios/Info.plist > "$P"
-for k in CFBundleSupportedPlatforms DTPlatformName DTPlatformVersion DTSDKName MinimumOSVersion; do plutil -remove "$k" "$P"; done
+for k in CFBundleSupportedPlatforms DTPlatformName DTPlatformVersion DTSDKName MinimumOSVersion UIDeviceFamily; do plutil -remove "$k" "$P"; done
 plutil -replace CFBundleIdentifier -string '$(PRODUCT_BUNDLE_IDENTIFIER)' "$P"
 plutil -replace CFBundleExecutable -string '$(EXECUTABLE_NAME)' "$P"
 plutil -replace CFBundleDisplayName -string "${TITLE:-OpenTavern}" "$P"

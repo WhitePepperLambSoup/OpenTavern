@@ -24,7 +24,7 @@ void SceneMaker::load(const std::function<std::string(const char *)> &text) {
     for (auto &l : cut(text("links.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 13) links[f[0] + ":" + f[1] + ":" + f[2]].push_back({f[3][0], name(f[4]), name(f[5]), look(f[6] + "@" + f[7]), (float)atof(f[8].c_str()), (float)atof(f[9].c_str()), atoi(f[10].c_str()), f[11][0] == '-' ? (char)0 : f[11][0], f[12][0] == '1', f[12][0] == '2'}); }
 }
 void SceneMaker::spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team, float scale, char spot) {
-    if (look < 0 || sparks.size() > 400 || hypot(x - h.view.x.v, y - h.view.y.v) > 45) return;
+    if (look < 0 || sparks.size() > sparksMost || hypot(x - h.view.x.v, y - h.view.y.v) > reach) return;
     Spark s;
     s.t.id = ++ids; s.t.look = look; s.t.x = (float)x; s.t.y = (float)y; s.t.h = hgt; s.t.face = face; s.t.unit = unit; s.t.team = team; s.t.loop = false; s.t.scale = scale; s.t.spot = spot;
     s.t0 = h.now; s.len = look < (int)length.size() ? std::max(250.f, std::min(6000.f, length[look])) : 1000;
@@ -49,7 +49,7 @@ void SceneMaker::listen(Host &h) {
     Host *p = &h;
     h.battle->onEffect = [this, p](const std::string &id, const Node &n, bool over) {
         Host &h = *p;
-        auto near = [&](const P2 &a) { return hypot(a.x - h.view.x.v, a.y - h.view.y.v) < 45; };
+        auto near = [&](const P2 &a) { return hypot(a.x - h.view.x.v, a.y - h.view.y.v) < reach; };
         if (!near(n.s) && !near(n.t)) return;
         auto tall = [&](int u) { return u > 0 && u < (int)h.units.size() ? (float)(h.battle->st(u).def->height + fl(h.units[u].h)) : 0.f; };
         auto face = [&](int u) { return u > 0 && u < (int)h.units.size() ? (float)fl(h.units[u].face) : 270.f; };
@@ -92,7 +92,7 @@ void SceneMaker::listen(Host &h) {
     h.battle->onAbil = [this, p](const std::string &id, const char *stage, const Node &n) {
         Host &h = *p;
         auto l = links.find("A:" + id + ":" + stage);
-        if (l == links.end() || hypot(n.c.x - h.view.x.v, n.c.y - h.view.y.v) > 45) return;
+        if (l == links.end() || hypot(n.c.x - h.view.x.v, n.c.y - h.view.y.v) > reach) return;
         for (auto &k : l->second) {
             const int u = k.at == 'T' ? n.target : n.caster;
             const bool is = u > 0 && u < (int)h.units.size();
@@ -159,7 +159,7 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
             if (!a.model.empty()) { auto k = named(a.model); if (k != looks.end()) u.look = k->second; }
         }
         s.units.push_back(u);
-        if (!dead && hypot(u.x - s.cx, u.y - s.cy) < 40) for (auto &e : q.beh) {
+        if (!dead && hypot(u.x - s.cx, u.y - s.cy) < reach - 5) for (auto &e : q.beh) {
             auto c = auras.find(e.first);
             if (c == auras.end()) { auto l = links.find("B:" + h.vm.cstr(e.first) + ":On"); c = auras.emplace(e.first, l == links.end() ? nullptr : &l->second).first; }
             if (c->second) for (auto &k : *c->second) if (k.look >= 0 && !k.once && (k.only.empty() || k.only == h.vm.cstr(q.type))) {
@@ -211,9 +211,9 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
     }
     for (auto i = held.begin(); i != held.end(); ) {
         SThing t = i->second;
-        if (t.loop) { t.age += (float)(h.now % 100000000); if (hypot(t.x - s.cx, t.y - s.cy) < 45) s.things.push_back(t); ++i; continue; }
+        if (t.loop) { t.age += (float)(h.now % 100000000); if (hypot(t.x - s.cx, t.y - s.cy) < reach) s.things.push_back(t); ++i; continue; }
         t.act = "death"; t.age = 0;
-        if (sparks.size() < 400) sparks.push_back({t, h.now, 260});
+        if (sparks.size() < sparksMost) sparks.push_back({t, h.now, 260});
         i = held.erase(i);
     }
     for (auto &k : sparks) {
