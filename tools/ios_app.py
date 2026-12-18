@@ -68,9 +68,9 @@ def main():
     app = os.path.join(work, "Payload", "OpenTavern.app")
     if a.app.lower().endswith(".zip"):
         with zipfile.ZipFile(a.app) as z:
-            for i in z.infolist():
-                if i.filename.startswith("OpenTavern.app/") and not i.is_dir():
-                    t = os.path.join(work, "Payload", *i.filename.split("/"))
+            for i in z.infolist():                              # the symbols stay on this computer, for reading where a crash was
+                if i.filename.startswith(("OpenTavern.app/", "OpenTavern.app.dSYM/")) and not i.is_dir():
+                    t = os.path.join(work, "Payload" if i.filename.startswith("OpenTavern.app/") else os.pardir, *i.filename.split("/"))
                     os.makedirs(os.path.dirname(t), exist_ok=True)
                     with z.open(i) as s, open(t, "wb") as d: shutil.copyfileobj(s, d)
     else: shutil.copytree(a.app, app)
