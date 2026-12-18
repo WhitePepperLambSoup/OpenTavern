@@ -1,0 +1,37 @@
+name: ios
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: FreeType
+        run: git clone --quiet --depth 1 --branch VER-2-13-3 https://github.com/freetype/freetype.git "$RUNNER_TEMP/freetype"
+      - name: Build for phones
+        run: FREETYPE="$RUNNER_TEMP/freetype" bash build_ios.sh device
+      - name: Pack
+        run: cd work/ios/device && zip -qry ../OpenTavern-ios.zip OpenTavern.app OpenTavern.app.dSYM
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenTavern-ios
+          path: work/ios/OpenTavern-ios.zip
+          retention-days: 30
+      - name: Build for the simulator
+        run: FREETYPE="$RUNNER_TEMP/freetype" bash build_ios.sh simulator
+      - name: Start in the simulator
+        run: bash tools/ios_sim.sh work/ios/simulator/OpenTavern.app work/ios/check
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-check
+          path: work/ios/check
+          retention-days: 14

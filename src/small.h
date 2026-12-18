@@ -9,7 +9,7 @@ struct Small {
     unsigned fbo = 0, rb[2] = {};
     int w = 0, h = 0;
     double took = 0;                                            // ms spent on the way to the window, the wait for it included
-    void target(int W, int H) { pBindFramebuffer(GL_FRAMEBUFFER, w ? fbo : 0); glViewport(0, 0, w ? w : W, w ? h : H); }
+    void target(int W, int H) { pBindFramebuffer(GL_FRAMEBUFFER, w ? fbo : glScreen); glViewport(0, 0, w ? w : W, w ? h : H); }
     struct Use {
         Small &s; int W, H;
         Use(Small &q, int a, int b) : s(q), W(a), H(b) {
@@ -31,13 +31,13 @@ struct Small {
         ~Use() {
             if (!s.w) return;
             const double t = nowMs();
-            pBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo); pBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+            pBindFramebuffer(GL_READ_FRAMEBUFFER, s.fbo); pBindFramebuffer(GL_DRAW_FRAMEBUFFER, glScreen);
             pBlitFramebuffer(0, 0, s.w, s.h, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-#ifdef __ANDROID__
+#ifdef GL_PHONE
             const GLenum rest[] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT};
             glInvalidateFramebuffer(GL_READ_FRAMEBUFFER, 2, rest);       // nobody needs it any more: the chip need not write it out
 #endif
-            pBindFramebuffer(GL_FRAMEBUFFER, 0);
+            pBindFramebuffer(GL_FRAMEBUFFER, glScreen);
             glViewport(0, 0, W, H);
             s.took += nowMs() - t;
         }

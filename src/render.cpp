@@ -32,7 +32,7 @@ bool glStart(GetProc gp, std::string &err) {
 #define X(T, n) p##n = (T)gp("gl" #n);
     GLMORE(X)
 #undef X
-#ifdef __ANDROID__
+#ifdef GL_PHONE
     pQueryCounter = nullptr;                                    // a chip that works in tiles has no times for parts of a picture
 #endif
     return true;
@@ -40,6 +40,7 @@ bool glStart(GetProc gp, std::string &err) {
 
 // ---------------------------------------------------------------- pack
 double nowMs();
+unsigned glScreen = 0;
 bool Pak::open(const std::string &path) {
     file = path;
     if (!(fp = openData(path.c_str()))) return false;
@@ -390,7 +391,7 @@ static const char *FS_B = R"(#version 330 core
 in vec2 uv; in vec4 k; out vec4 o; void main() { if (k.a > 8.0) { float r = length(uv), e = fwidth(r) * 1.2; float s = smoothstep(0.86 - e, 0.86, r) * (1.0 - smoothstep(0.96, 0.96 + e, r)); o = vec4(k.rgb * s, s); return; } float d = max(0.0, 1.0 - length(uv)); o = vec4(k.rgb * d * d * k.a * 2.0, 0.0); if (k.a < 0.0) o = vec4(0.0, 0.0, 0.0, smoothstep(0.0, 0.8, d) * -k.a); })";
 
 unsigned glProgram(const char *v, const char *f, std::string &err) {
-#ifdef __ANDROID__                                                // the same language with another first line, and it wants to know how exact numbers are
+#ifdef GL_PHONE                                                // the same language with another first line, and it wants to know how exact numbers are
     static const std::string first = "#version 330 core", es = "#version 300 es\nprecision highp float; precision highp int; precision mediump sampler2D; precision mediump sampler2DArray; precision highp sampler2DShadow;";
     std::string vs = es + (v + first.size()), fs = es + (f + first.size());
     v = vs.c_str(); f = fs.c_str();
@@ -610,7 +611,7 @@ void Render::stuff(const Part &p, const float lay[5][14], float share, paint::St
     const int ch = (int)l[0];
     o.hole[0][!(b & 64) || ch == 1 || ch == 2 ? 3 : ch == 4 ? 1 : ch == 5 ? 2 : 0] = 1; o.hole[1][0] = l[4]; o.hole[1][1] = l[5];
 }
-#ifdef __ANDROID__
+#ifdef GL_PHONE
 // Does the chip really read compressed layers? Some take them without an error and then show black. Looks at the smallest level of every layer.
 static bool readable(unsigned layers, int many, int level) {
     static int good = -1;
@@ -652,7 +653,7 @@ unsigned Render::stack(const std::string &n) {                    // several pic
         if (at + sz > one) break;
         b.clear();
         for (uint32_t k = 0; k < many; k++) b.insert(b.end(), d.begin() + 24 + k * one + at, d.begin() + 24 + k * one + at + sz);
-#ifdef __ANDROID__
+#ifdef GL_PHONE
         if (f == 5) glTexImage3D(GL_TEXTURE_2D_ARRAY, lv, GL_RGBA8, w, h, many, 0, GL_RGBA, GL_UNSIGNED_BYTE, b.data()); else
 #endif
         pCompressedTexImage3D(GL_TEXTURE_2D_ARRAY, lv, blocks(f), w, h, many, 0, (int)b.size(), b.data());
@@ -661,7 +662,7 @@ unsigned Render::stack(const std::string &n) {                    // several pic
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, std::max(0, lv - 1));
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, lv > 1 ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-#ifdef __ANDROID__
+#ifdef GL_PHONE
     if (f == 4 && !readable(id, many, lv - 1)) {                  // then the same without compression
         std::string q = "flat" + n.substr(n.find('/'));
         if (pak->has(q)) { glDeleteTextures(1, &id); plain = true; return stack(q); }
@@ -786,7 +787,7 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     auto lamp = [] {                                              // what lies outside is lit
         const float far_[4] = {1, 1, 1, 1};
-#ifdef __ANDROID__                                                // not every phone knows borders: the edge of the shadow picture stays empty instead
+#ifdef GL_PHONE                                                // not every phone knows borders: the edge of the shadow picture stays empty instead
         (void)far_; glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 #else
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER); glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, far_);
@@ -799,7 +800,7 @@ bool Render::init(Pak &pk, SceneMaker &maker, std::string &err, const std::funct
     pFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
     glDrawBuffer(GL_NONE); glReadBuffer(GL_NONE);
     shadowOn = shadowCan = pCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-    pBindFramebuffer(GL_FRAMEBUFFER, 0);
+    pBindFramebuffer(GL_FRAMEBUFFER, glScreen);
     glGenTextures(1, &noShade); glBindTexture(GL_TEXTURE_2D, noShade);       // for pictures without shadows
     const uint32_t lit = 0xFFFFFFFF;
     glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, 1, 1, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, &lit);
@@ -930,6 +931,16 @@ bool Render::load(double ms, std::string &err) {
         }
     } while (nowMs() - t0 < ms);
     return true;
+}
+std::string Render::trial() {                                     // makes every program of the start without a pack: a check for a graphics driver not seen before
+    std::string o, err;
+    struct Core { const char *v, *f; };
+    const Core core[] = {{VS_U, FS_U}, {VS_T, FS_T}, {VS_T, FS_C}, {VS_W, FS_W}, {VS_W, FS_L}, {VS_B, FS_B}, {VS_B, FS_P}};
+    int bad = 0, n = 0;
+    for (auto &c : core) { n++; err.clear(); if (!glProgram(c.v, c.f, err) && !bad++) o = err; }      // left as they are: it is only a check
+    for (uint32_t k : USUAL) { n++; if (k & paint::NONE) shop.cast(k & 1, k & 2); else if (k & paint::DUST) shop.dust(k); else shop.unit(k); }
+    if (shop.failed && o.empty()) o = shop.first;
+    return std::to_string(n) + " programs, " + std::to_string(bad + shop.failed) + " failed in " + std::to_string((int)shop.ms) + " ms" + (o.empty() ? "" : ", the first: " + o);
 }
 float Render::loaded() const { return stage > 8 ? 1 : (stage + (kindsAll - kinds.size()) * .5f + std::min(pak->passed(), first) * 30.f / std::max<size_t>(1, first)) / (9 + kindsAll * .5f + 30); }
 std::string Render::story() const {
@@ -1618,7 +1629,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         glDepthMask(GL_TRUE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL); glDisable(GL_CULL_FACE); glDisable(GL_BLEND);
         glClear(GL_DEPTH_BUFFER_BIT);
         glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(2, 4);
-#ifdef __ANDROID__
+#ifdef GL_PHONE
         glEnable(GL_SCISSOR_TEST); glScissor(2, 2, shadowSize - 4, shadowSize - 4);
 #endif
         items.clear();
@@ -1636,7 +1647,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         }
         pActiveTexture(GL_TEXTURE0);
         glDisable(GL_POLYGON_OFFSET_FILL);
-#ifdef __ANDROID__
+#ifdef GL_PHONE
         glDisable(GL_SCISSOR_TEST);
 #endif
     }

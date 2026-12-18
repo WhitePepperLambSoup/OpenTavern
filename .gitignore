@@ -34,6 +34,11 @@
 *.rules
 *.nro
 *.apk
+*.ipa
+*.mobileprovision
+*.p12
+*.cer
+*.dSYM/
 *.aab
 *.dex
 *.so

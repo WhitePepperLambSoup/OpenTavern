@@ -18,11 +18,11 @@ private:
     std::function<void()> f;
     bool on = false;
 };
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__APPLE__)
 #include <pthread.h>
 class Worker {
 public:
-    void start(std::function<void()> fn, int = 0, size_t stack = 0, bool = false) {      // which core it runs on is the system's business, the stack is not: a thread gets 1 MB there
+    void start(std::function<void()> fn, int = 0, size_t stack = 0, bool = false) {      // which core it runs on is the system's business, the stack is not: a thread gets 1 MB on Android, 512 KB on iOS
         f = std::move(fn);
         pthread_attr_t a;
         pthread_attr_init(&a);

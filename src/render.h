@@ -19,6 +19,7 @@ public:
     bool whole() const { return stage > 9; }                                   // everything is there
     const std::map<uint32_t, int> &asked() const { return wanted; }            // kinds of surfaces and how many there are of each
     std::string story() const;                                                // what loading was busy with, for the log
+    std::string trial();                                                      // makes all programs of the start, for a check; needs no pack
     void frame(const Scene &was, const Scene &is, float u, const Camera &c, int w, int h);   // u: how far from the older to the newer scene
     bool project(float x, float y, float z, float &sx, float &sy) const;      // to pixels of the last frame
     bool ground(float sx, float sy, float &x, float &y) const;                // the floor under a pixel

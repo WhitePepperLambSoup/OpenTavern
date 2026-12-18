@@ -12,6 +12,17 @@ typedef PFNGLQUERYCOUNTEREXTPROC PFNGLQUERYCOUNTERPROC;
 typedef PFNGLGETQUERYOBJECTUI64VEXTPROC PFNGLGETQUERYOBJECTUI64VPROC;
 #define GL_TIMESTAMP GL_TIMESTAMP_EXT
 inline void glDrawBuffer(GLenum b) { glDrawBuffers(1, &b); }
+#define GL_PHONE 1
+#elif defined(__APPLE__)                                         // iPhone and iPad: OpenGL ES 3.0 as on Android; the types of the function pointers are made below
+#define GLES_SILENCE_DEPRECATION 1
+#include <OpenGLES/ES3/gl.h>
+#include <OpenGLES/ES3/glext.h>
+#define GL_TIMESTAMP 0x8E28
+#define GL_COMPRESSED_RGBA_S3TC_DXT1_EXT 0x83F1
+#define GL_COMPRESSED_RGBA_S3TC_DXT3_EXT 0x83F2
+#define GL_COMPRESSED_RGBA_S3TC_DXT5_EXT 0x83F3
+inline void glDrawBuffer(GLenum b) { glDrawBuffers(1, &b); }
+#define GL_PHONE 1
 #else
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -30,6 +41,14 @@ using GetProc = void *(*)(const char *);
     X(PFNGLUNIFORM3FVPROC, Uniform3fv) X(PFNGLUNIFORM2FVPROC, Uniform2fv) X(PFNGLUNIFORM4FVPROC, Uniform4fv) X(PFNGLGENFRAMEBUFFERSPROC, GenFramebuffers) X(PFNGLBINDFRAMEBUFFERPROC, BindFramebuffer) \
     X(PFNGLGENRENDERBUFFERSPROC, GenRenderbuffers) X(PFNGLBINDRENDERBUFFERPROC, BindRenderbuffer) X(PFNGLRENDERBUFFERSTORAGEPROC, RenderbufferStorage) X(PFNGLFRAMEBUFFERRENDERBUFFERPROC, FramebufferRenderbuffer) X(PFNGLBLITFRAMEBUFFERPROC, BlitFramebuffer) X(PFNGLMAPBUFFERRANGEPROC, MapBufferRange) X(PFNGLUNMAPBUFFERPROC, UnmapBuffer) \
     X(PFNGLFRAMEBUFFERTEXTURE2DPROC, FramebufferTexture2D) X(PFNGLCHECKFRAMEBUFFERSTATUSPROC, CheckFramebufferStatus) X(PFNGLGENERATEMIPMAPPROC, GenerateMipmap) X(PFNGLACTIVETEXTUREPROC, ActiveTexture) X(PFNGLCOMPRESSEDTEXIMAGE3DPROC, CompressedTexImage3D)
+#ifdef __APPLE__
+#define X(T, n) typedef decltype(&gl##n) T;
+GLF(X)
+#undef X
+typedef decltype(&glGenQueries) PFNGLGENQUERIESPROC; typedef decltype(&glGetQueryObjectuiv) PFNGLGETQUERYOBJECTUIVPROC; typedef decltype(&glBeginQuery) PFNGLBEGINQUERYPROC; typedef decltype(&glEndQuery) PFNGLENDQUERYPROC;
+typedef decltype(&glGetFramebufferAttachmentParameteriv) PFNGLGETFRAMEBUFFERATTACHMENTPARAMETERIVPROC;
+typedef void (*PFNGLQUERYCOUNTERPROC)(GLuint, GLenum); typedef void (*PFNGLGETQUERYOBJECTUI64VPROC)(GLuint, GLenum, GLuint64 *);      // not there: no times for parts of a picture
+#endif
 #define X(T, n) extern T p##n;
 GLF(X)
 #undef X
@@ -72,4 +91,5 @@ GLBASE(X)
 #define glTexParameterfv qTexParameterfv
 #endif
 bool glStart(GetProc gp, std::string &err);
+extern unsigned glScreen;                                       // the framebuffer of the window: 0, except on iOS, where it is one of the program's own
 unsigned glProgram(const char *v, const char *f, std::string &err);
