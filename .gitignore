@@ -39,6 +39,11 @@
 *.p12
 *.cer
 *.dSYM/
+/ios/freetype/
+/ios/*.xcodeproj/
+/ios/Assets.xcassets/
+/ios/Info.xcode.plist
+/build/
 *.aab
 *.dex
 *.so

@@ -300,7 +300,7 @@ static void play(std::string args) {
     }
     if (!astc && !selftest) return sorry("无法启动", "这台设备的图形芯片不支持 ASTC 贴图（需要 A8 或更新的芯片）。");
     FILE *q = openData((dir + "/tavern.pak").c_str());
-    if (!q) return sorry("缺少游戏文件", "安装包里没有 tavern.pak。\n\n也可以在“文件”应用里，把 tavern.pak、tavern.rules 和 brain.net 放进本程序的文件夹。");
+    if (!q) return sorry("缺少游戏文件", "还没有 tavern.pak。\n\n把 tavern.pak、tavern.rules 和 brain.net 放进本程序的文件夹：用数据线从电脑传，或者在“文件”应用里放到“我的 iPhone”下的本程序文件夹。");
     fclose(q);
     for (const char *o : {"1=0001", "2=0001", "3=0002", "4=0002", "5=0001", "6=0001", "7=0001"}) g.h.options[std::string(o, 1)] = o + 2;
     g.h.bankDir = dir + "/save";

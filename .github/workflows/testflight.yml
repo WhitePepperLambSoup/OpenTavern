@@ -1,0 +1,115 @@
+name: testflight
+# The iOS app for your own iPhone or iPad through TestFlight, without a Mac and without the game's files (those go into the app's folder
+# on the phone afterwards). On a push it only checks that the Xcode project builds. Started by hand with mode "upload", it signs the app
+# with the team's distribution certificate that Apple keeps and uploads it to App Store Connect. That needs the repository secrets
+# ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 (an App Store Connect API key with the Admin role) and APPLE_TEAM_ID, and an app in
+# App Store Connect with the bundle id of the variable IOS_BUNDLE_ID. The secret APP_ICON (a picture in base64) is optional.
+on:
+  push:
+    paths: ["ios/**", "src/**", "tools/ios_xcode.sh", ".github/workflows/testflight.yml"]
+  workflow_dispatch:
+    inputs:
+      title:
+        description: The name under the icon
+        default: OpenTavern
+      mode:
+        description: upload = to TestFlight; archive = only check that it builds
+        type: choice
+        options: [upload, archive]
+        default: upload
+permissions:
+  contents: read
+concurrency:
+  group: testflight-${{ github.ref }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MODE: ${{ inputs.mode || 'archive' }}
+      TITLE: ${{ inputs.title || 'OpenTavern' }}
+      BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'io.github.whitepepperlambsoup.opentavern' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The key
+        if: env.MODE == 'upload'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          for n in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 TEAM_ID; do [ -n "${!n}" ] || missing="$missing $n"; done
+          [ -z "$missing" ] || { echo "::error::missing repository secrets:$missing"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/keys"
+          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          chmod 600 "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+      - name: FreeType
+        run: git clone --quiet --depth 1 --branch VER-2-13-3 https://github.com/freetype/freetype.git ios/freetype
+      - name: XcodeGen
+        run: brew install --quiet xcodegen
+      - name: Project
+        env:
+          APP_ICON: ${{ secrets.APP_ICON }}
+        run: bash tools/ios_xcode.sh
+      - name: Archive
+        run: |
+          mkdir -p build
+          status=0
+          xcodebuild archive -project ios/OpenTavern.xcodeproj -scheme OpenTavern -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath build/OpenTavern.xcarchive \
+            CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            > build/archive.log 2>&1 || status=$?
+          grep -E "error:|ARCHIVE (SUCCEEDED|FAILED)" build/archive.log | head -100 || true
+          [ "$status" -eq 0 ] || { tail -60 build/archive.log; exit "$status"; }
+          app=build/OpenTavern.xcarchive/Products/Applications/OpenTavern.app
+          codesign --force --sign - --timestamp=none "$app"      # replaced by the real signature when it is exported
+          for k in CFBundleIdentifier CFBundleDisplayName CFBundleShortVersionString CFBundleVersion CFBundleIconName MinimumOSVersion DTSDKName; do
+            echo "$k: $(/usr/libexec/PlistBuddy -c "Print :$k" "$app/Info.plist")"
+          done
+          test -f "$app/PrivacyInfo.xcprivacy" && test -f "$app/Assets.car"
+          ls -d build/OpenTavern.xcarchive/dSYMs/*.dSYM
+          du -sh "$app"
+      - name: Sign and upload to TestFlight
+        if: env.MODE == 'upload'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          cat > build/upload.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>upload</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+            <key>testFlightInternalTestingOnly</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          status=0
+          xcodebuild -exportArchive -archivePath build/OpenTavern.xcarchive -exportOptionsPlist build/upload.plist -exportPath build/upload \
+            -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" > build/upload.log 2>&1 || status=$?
+          tail -40 build/upload.log
+          exit "$status"
+      - name: Remove the key
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/keys"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: testflight-logs
+          path: build/*.log
+          if-no-files-found: ignore
+          retention-days: 14

@@ -205,6 +205,10 @@ static void start(void) {
     NSProcessInfo *p = NSProcessInfo.processInfo;
     NSString *about = [NSString stringWithFormat:@"%s, iOS %@, %lu cores, %llu MB", u.machine, UIDevice.currentDevice.systemVersion, (unsigned long)p.activeProcessorCount, p.physicalMemory >> 20];
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    for (NSString *n in @[@"tavern.pak", @"tavern.rules", @"brain.net"]) {   // half a gigabyte that is on the computer anyway stays out of the iCloud backup
+        NSURL *u = [NSURL fileURLWithPath:[docs stringByAppendingPathComponent:n]];
+        if ([u checkResourceIsReachableAndReturnError:nil]) [u setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+    }
     tavernStart(docs.UTF8String, NSBundle.mainBundle.bundlePath.UTF8String, [rest componentsJoinedByString:@" "].UTF8String, about.UTF8String);
 }
 

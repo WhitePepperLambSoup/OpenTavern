@@ -1,0 +1,98 @@
+# The Xcode project of the app, for XcodeGen, on a Mac: tools/ios_xcode.sh makes the parts that are not kept in the repository
+# (FreeType in ios/freetype, Info.xcode.plist, Assets.xcassets) and then this project. The game's files are not in it.
+name: OpenTavern
+options:
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  OpenTavern:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: ../src/galaxy.cpp
+      - path: ../src/host.cpp
+      - path: ../src/host_data.cpp
+      - path: ../src/battle.cpp
+      - path: ../src/battle_fx.cpp
+      - path: ../src/brain.cpp
+      - path: ../src/scene.cpp
+      - path: ../src/render.cpp
+      - path: ../src/ui.cpp
+      - path: ../src/sound.cpp
+      - path: ../src/game.cpp
+      - path: ../src/main_ios.cpp
+      - path: Shell.mm
+      - path: Assets.xcassets
+      - path: PrivacyInfo.xcprivacy
+        buildPhase: resources
+      - path: freetype/src/autofit/autofit.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftbase.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftbitmap.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftdebug.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftglyph.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftinit.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftmm.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/base/ftsystem.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/cff/cff.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/gzip/ftgzip.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/psaux/psaux.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/pshinter/pshinter.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/psnames/psnames.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/sfnt/sfnt.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/smooth/smooth.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+      - path: freetype/src/truetype/truetype.c
+        compilerFlags: "-DFT2_BUILD_LIBRARY -DFT_CONFIG_OPTION_SYSTEM_ZLIB -DFT_CONFIG_MODULES_H=<ftmodules.h>"
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: CoreGraphics.framework
+      - sdk: OpenGLES.framework
+      - sdk: QuartzCore.framework
+      - sdk: AudioToolbox.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+    settings:
+      base:
+        PRODUCT_NAME: OpenTavern
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.opentavern
+        INFOPLIST_FILE: Info.xcode.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ARCHS: arm64
+        SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
+        SUPPORTS_MACCATALYST: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
+        CLANG_CXX_LANGUAGE_STANDARD: c++17
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_OPTIMIZATION_LEVEL: "2"
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        OTHER_CFLAGS: ["-fno-omit-frame-pointer", "-fsigned-char"]
+        HEADER_SEARCH_PATHS: ["$(SRCROOT)/freetype/include", "$(SRCROOT)/../android"]
+        OTHER_LDFLAGS: ["-lz"]
+        DEAD_CODE_STRIPPING: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+        ENABLE_BITCODE: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CODE_SIGN_STYLE: Automatic
