@@ -1,6 +1,7 @@
 #!/bin/bash
 # Starts the app in an iPhone simulator, on a Mac, without the game's files: first with selftest=1, which makes every shader program of the start
-# and shows sixty pictures, then the way a player starts it, which ends with the message that the files are missing.
+# and shows sixty pictures, then the way a player starts it, which ends with a message: the files are missing (or, in a simulator
+# that has no ASTC, the pictures cannot be read).
 # usage: bash tools/ios_sim.sh <OpenTavern.app built for the simulator> <folder for logs and screenshots>
 set -euo pipefail
 APP=$1; OUT=$2
@@ -33,6 +34,6 @@ xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process == "OpenTavern
 bad=0
 grep -q "self test: .* 0 failed" "$OUT/log_selftest.txt" || { echo "the self test did not pass"; bad=1; }
 grep -q "self test: 60 pictures shown" "$OUT/log_selftest.txt" || { echo "no pictures were shown"; bad=1; }
-grep -q "缺少游戏文件" "$OUT/log_start.txt" || { echo "the start did not end with the message about the missing files"; bad=1; }
+grep -q "stopped: 缺少游戏文件\|stopped: 无法启动: .*ASTC" "$OUT/log_start.txt" || { echo "the start did not end with the expected message"; bad=1; }
 if grep -q "CRASH\|STUCK" "$OUT"/log_*.txt; then echo "crash or standstill"; bad=1; fi
 exit $bad
