@@ -323,6 +323,17 @@ static void play(std::string args) {
             show();
         }
         say("self test: 60 pictures shown, %dx%d, gl error %x, memory %zu MB, %zu MB left", W, H, glGetError(), memUsed(), memLeft());
+        samples = 4;                                            // the finest picture quality: four samples a pixel, folded when shown
+        int shown = 0;
+        for (int i = 0; i < 30 && window(true); i++, shown++) {
+            waitScreen(seen);
+            glBindFramebuffer(GL_FRAMEBUFFER, glScreen); glViewport(0, 0, W, H);
+            glClearColor(.2f, .12f, .06f + i * .004f, 1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+            show();
+        }
+        say("self test: %d pictures with %s, gl error %x", shown, glScreen == msFbo && msFbo ? "several samples a pixel" : "one sample a pixel", glGetError());
+        samples = 0;
+        window(true);
     }
     if (!astc && !selftest) return sorry("无法启动", "这台设备的图形芯片不支持 ASTC 贴图（需要 A8 或更新的芯片）。");
     FILE *q = openData((dir + "/tavern.pak").c_str());

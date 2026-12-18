@@ -34,6 +34,7 @@ xcrun simctl spawn "$DEV" log show --last 3m --predicate 'process == "OpenTavern
 bad=0
 grep -q "self test: .* 0 failed" "$OUT/log_selftest.txt" || { echo "the self test did not pass"; bad=1; }
 grep -q "self test: 60 pictures shown" "$OUT/log_selftest.txt" || { echo "no pictures were shown"; bad=1; }
+grep -q "self test: 30 pictures with several samples a pixel, gl error 0" "$OUT/log_selftest.txt" || { echo "the pictures with four samples a pixel failed"; bad=1; }
 grep -q "stopped: 缺少游戏文件\|stopped: 无法启动: .*ASTC" "$OUT/log_start.txt" || { echo "the start did not end with the expected message"; bad=1; }
 if grep -q "CRASH\|STUCK" "$OUT"/log_*.txt; then echo "crash or standstill"; bad=1; fi
 exit $bad
