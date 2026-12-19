@@ -54,6 +54,7 @@ jobs:
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install --quiet pyjwt cryptography
           "$RUNNER_TEMP/py/bin/python" - <<'PY'
@@ -75,6 +76,16 @@ jobs:
           print(f"the key works; apps with the bundle id {e['BUNDLE_ID']}: {apps}")
           if not apps:
               raise SystemExit(f"::error::App Store Connect has no app with the bundle id {e['BUNDLE_ID']}")
+          # The team is the one the bundle id was registered in, whatever the secret APPLE_TEAM_ID says
+          url = "https://api.appstoreconnect.apple.com/v1/bundleIds?" + urllib.parse.urlencode({"filter[identifier]": e["BUNDLE_ID"]})
+          ids = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + token})))["data"]
+          seeds = {b["attributes"]["seedId"] for b in ids if b["attributes"]["identifier"] == e["BUNDLE_ID"]}
+          if len(seeds) != 1:
+              raise SystemExit(f"::error::the bundle id {e['BUNDLE_ID']} is not registered once in the key's team: {len(seeds)}")
+          team = seeds.pop()
+          print(f"team of the bundle id: {' '.join(team)}" + ("" if team == e.get("TEAM_ID") else " (the secret APPLE_TEAM_ID differs; this one is used)"))
+          with open(e["GITHUB_ENV"], "a") as f:
+              f.write(f"TEAM_FROM_APPLE={team}\n")
           PY
       - name: FreeType
         run: git clone --quiet --depth 1 --branch VER-2-13-3 https://github.com/freetype/freetype.git ios/freetype
@@ -109,6 +120,7 @@ jobs:
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          TEAM_ID="${TEAM_FROM_APPLE:-$TEAM_ID}"
           cat > build/upload.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -129,6 +141,10 @@ jobs:
             -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" > build/upload.log 2>&1 || status=$?
           tail -40 build/upload.log
+          if [ "$status" -ne 0 ]; then                            # Xcode's own account of what went wrong
+            d="$(grep -o '/[^"]*\.xcdistributionlogs' build/upload.log | head -1)"
+            [ -n "$d" ] && [ -d "$d" ] && cp -R "$d" build/distribution-logs && find build/distribution-logs -name '*.log' -exec grep -hiE 'error|denied|team|account|provider' {} + | grep -v -i 'BEGIN\|PRIVATE' | tail -60 || true
+          fi
           exit "$status"
       - name: Remove the key
         if: always()
@@ -137,6 +153,8 @@ jobs:
         if: always()
         with:
           name: testflight-logs
-          path: build/*.log
+          path: |
+            build/*.log
+            build/distribution-logs/
           if-no-files-found: ignore
           retention-days: 14
