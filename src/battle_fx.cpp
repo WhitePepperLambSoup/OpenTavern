@@ -155,7 +155,7 @@ const BDef &Battle::bdef(const std::string &id) {
     auto e = h.cat.find("behavior", id);
     d.known = e != nullptr;
     d.buff = e && e->cls == "CBehaviorBuff";
-    if (e && !d.buff) missing["behaviour type " + e->cls]++;
+    if (e && !d.buff) missing["behaviour type " + e->cls + (ask == "ids" ? " " + id : "")]++;
     d.perCaster = num("behavior", id, "MaxStackCountPerCaster") > 0;
     d.stack = std::max(1, (int)num("behavior", id, "MaxStackCount", 1));
     d.duration = num("behavior", id, "Duration");
@@ -351,7 +351,7 @@ void Battle::addBehavior(int u, int32_t b, int n, const NodeP &from, double dura
     if (d.paced && from && there(from->caster)) life /= rateOf(from->caster);
     if (!st(u).b.count(b) && (!d.disable.empty() || !d.needs.empty())) {
         Node k = here(from, u);
-        off = !all(d.disable, k) || !met(h.units[u].owner, d.needs);
+        off = !all(d.disable, k) || !metAt(u, d.needs);
     }
     {
         US &s = st(u);
@@ -409,7 +409,7 @@ void Battle::stepBehaviours() {
             if (!d.remove.empty() || !d.disable.empty() || !d.needs.empty()) {
                 Node n = here(q->from, u);
                 if (!all(d.remove, n)) { dropBehavior(u, id, -1, false); continue; }
-                bool on = met(h.units[u].owner, d.needs) && all(d.disable, n);
+                bool on = metAt(u, d.needs) && all(d.disable, n);
                 if (!(q = find())) continue;
                 if (q->off == on) { q->off = !on; us[u].dirty = true; }
             }
@@ -482,13 +482,38 @@ double Battle::require(const std::string &node, int player, int depth) {
     if (c == "CRequirementSum") { double s = 0; for (size_t i = 0; i < ops.size(); i++) s += op(i); return s; }
     const std::string &link = str("requirementnode", node, "Count.Link");
     if (c == "CRequirementCountUpgrade") { auto i = level[player & 15].find(link); return i == level[player & 15].end() ? 0 : i->second; }
+    if (c == "CRequirementCountUnit" && reqUnit > 0 && reqUnit < (int)us.size() && str("requirementnode", node, "Count.State").find("AtUnit") != std::string::npos) {      // ammunition this unit carries, such as a reaver's scarabs
+        const std::string &state = str("requirementnode", node, "Count.State");
+        int n = 0;
+        for (auto &m : us[reqUnit].makes) if (m.d->unit == link) {
+            for (int v : m.units) n += v < (int)h.units.size() && h.units[v].alive && us[v].keeper == reqUnit && !us[v].released;
+            if (state.find("Queued") != std::string::npos && m.due > 0) n++;
+        }
+        return n;
+    }
     if (c == "CRequirementCountUnit") { int n = 0; for (int u : live) n += h.units[u].owner == player && h.vm.cstr(h.units[u].type) == link; return n; }
+    if (c == "CRequirementCountBehavior" && reqUnit > 0 && reqUnit < (int)us.size() && str("requirementnode", node, "Count.State").find("AtUnit") != std::string::npos) {      // on this unit only: a cyclone may lock on while another of its owner's is locked on
+        auto i = h.units[reqUnit].beh.find(h.vm.str(link));
+        return i == h.units[reqUnit].beh.end() ? 0 : i->second;
+    }
     if (c == "CRequirementCountBehavior") { int n = 0; int32_t b = h.vm.str(link); for (int u : live) if (h.units[u].owner == player) { auto i = h.units[u].beh.find(b); if (i != h.units[u].beh.end()) n += i->second; } return n; }
     missing["requirement " + c]++;
     return 0;
 }
+bool Battle::perUnit(const std::string &node, int depth) {
+    auto e = node.empty() || depth > 12 ? nullptr : h.cat.find("requirementnode", node);
+    if (!e) return false;
+    if (str("requirementnode", node, "Count.State").find("AtUnit") != std::string::npos) return true;
+    for (auto x : list("requirementnode", node, "OperandArray")) if (perUnit(val(x), depth + 1)) return true;
+    return false;
+}
 bool Battle::met(int player, const std::string &req) {
     if (req.empty()) return true;
+    if (reqUnit) {
+        auto pu = perUnitReq.find(req);
+        if (pu == perUnitReq.end()) pu = perUnitReq.emplace(req, perUnit(str("requirement", req, "NodeArray[Use]")) || perUnit(str("requirement", req, "NodeArray[Show]"))).first;
+        if (pu->second) { const std::string node = str("requirement", req, "NodeArray[Use]"), see = str("requirement", req, "NodeArray[Show]"); return (node.empty() || require(node, player) != 0) && (see.empty() || require(see, player) != 0); }      // about one unit: not kept
+    }
     auto &a = allow[{player, req}];
     if (a.first <= t()) {
         const std::string node = str("requirement", req, "NodeArray[Use]"), see = str("requirement", req, "NodeArray[Show]");
@@ -520,7 +545,7 @@ const VDef &Battle::vdef(const std::string &id) {
     else if (c == "UnitFilters") { d.c = VDef::FILTERS; d.f = filter(s("Filters")); }
     else if (c == "UnitCompareVital") { d.c = VDef::VITAL; d.a = s("Vital", "Life"); d.b = s("Type", "Current"); }
     else if (c == "LocationCompareRange") { d.c = VDef::RANGE; d.u = loc("validator", id, "WhichLocation", "TargetPoint"); d.w = loc("validator", id, "Value", "CasterUnitOrPoint"); d.v = num("validator", id, "Range"); d.any = s("IncludeRadius") != "0"; }
-    else if (c == "PlayerRequirement") { d.c = VDef::REQUIRE; d.a = s("Value"); d.find = s("Find", "1") != "0"; }
+    else if (c == "PlayerRequirement") { d.c = VDef::REQUIRE; d.a = s("Value"); d.find = s("Find", "0") != "0"; }      // Find is off unless set: NotHotSExplosiveGlaive, DontHave..., ScarabNotArmed (launch while armed) all leave it out
     else if (c == "UnitMover") { d.c = VDef::MOVER; d.a = s("Value"); }
     else if (c == "UnitFlying") { d.c = VDef::FILTERS; d.f = filter(s("Find", "1") != "0" ? "Air;-" : "-;Air"); }
     else if (c == "UnitBehaviorState") { d.c = VDef::STATE; d.a = s("BehaviorState"); }
@@ -540,7 +565,7 @@ const VDef &Battle::vdef(const std::string &id) {
     else if (c == "Condition") { d.c = VDef::IF; d.x = h.cat.list("validator", id, "IfArray"); d.a = s("Else"); }
     else if (c == "LocationCreep") { d.c = VDef::ALWAYS; d.neg = s("Find", "1") != "0"; }        // no creep in the arenas
     else if (c == "LocationVision" || c == "UnitPathable" || c == "LocationPathable" || c == "LocationPlacement" || c == "LocationCompareCliffLevel" || c == "UnitScanning") {}      // flat, open ground that everybody sees
-    else missing["condition C" + e->cls.substr(1)]++;
+    else missing["condition C" + e->cls.substr(1) + (ask == "ids" ? " " + id : "")]++;
     return d;
 }
 bool Battle::doing(int u, const std::string &abil, int cmd, bool queued, int target) {
@@ -589,7 +614,7 @@ bool Battle::check(const VDef &d, const Node &n) {
         r = compare(d.op, std::max(0.0, k), d.v);
         break;
     }
-    case VDef::REQUIRE: r = met(n.player, d.a) == d.find; break;
+    case VDef::REQUIRE: { int was = reqUnit; reqUnit = n.caster; r = met(n.player, d.a) == d.find; reqUnit = was; break; }
     case VDef::MOVER: r = (str("unit", st(u).def->id, "Mover", "Ground") == d.a) == d.find; break;
     case VDef::STATE: r = st(u).m.has(d.a.c_str()) == (d.v != 0); break;
     case VDef::MARKER: {
@@ -797,6 +822,7 @@ void Battle::run(const std::string &id, const Node &from) {
         for (Missile z = m; takes < 10 && fly(z, .0625, 0) > .05; ) takes += .0625;
         if (b.unit > 0) mark(b.unit, h.vm.str(str("effect", id, "Marker", ("Effect/" + id).c_str())), n.caster, t() + takes + .1);
         if (a.unit > 0 && there(a.unit) && !h.cat.find("unit", m.ammo) && (us[a.unit].keeper || us[a.unit].released || !str("effect", id, "LaunchLocation.Value").empty())) { m.ride = a.unit; m.h = -1; us[a.unit].busy = t() + .07; }
+        if (ask == "ride") missing[std::string(m.ride ? "ride " : "fly ") + id + (m.ride ? " " + st(m.ride).def->id + (us[m.ride].keeper ? " kept" : "") + (us[m.ride].released ? " released" : "") : "")]++;
         std::string l = str("effect", id, "LaunchEffect");
         missiles.push_back(m);
         launched++;
@@ -941,7 +967,7 @@ void Battle::run(const std::string &id, const Node &from) {
         int owner = own == "Target" && n.target > 0 ? h.units[n.target].owner : own == "Neutral" ? 0 : own == "Source" && n.source > 0 ? h.units[n.source].owner : n.player;
         double range = num("effect", id, "SpawnRange", 500);
         int count = std::min(60, std::max(1, (int)num("effect", id, "SpawnCount", 1, n.player)));
-        bool set = flag("effect", id, "CreateFlags[Placement]") && !flag("effect", id, "CreateFlags[PlacementIgnoreBlockers]");
+        bool set = flag("effect", id, "CreateFlags[Placement]") && !flag("effect", id, "CreateFlags[PlacementIgnoreBlockers]"), pre = flag("effect", id, "CreateFlags[Precursor]");
         std::vector<P2> offs;
         for (auto x : list("effect", id, "SpawnOffset")) { auto v = split(val(x), ','); offs.push_back({v.size() > 0 ? atof(v[0].c_str()) : 0, v.size() > 1 ? atof(v[1].c_str()) : 0}); }
         auto l = names("effect", id, "SpawnUnit");
@@ -964,6 +990,7 @@ void Battle::run(const std::string &id, const Node &from) {
                 int u = h.makeUnit(ty, owner, fx(w.p.x + o.x), fx(w.p.y + o.y), n.source > 0 ? h.units[n.source].face : 0);
                 if (set) place(u);
                 live.push_back(u);
+                if (pre) { h.units[u].stand = true; if (!ef.empty() && there(u)) { Node k = next(); k.target = u; place(k.t, u); run(ef, k); } continue; }      // made only to be aimed at, as by a knockback
                 h.lastUnit = u;
                 Ctx q; q.player = owner; q.unit = n.caster; q.unit2 = u;
                 h.fire(E_CREATED, q, [&](const Reg &r) { return (!r.unit || r.unit == n.caster) && (h.vm.cstr(r.s).empty() || (n.abil && r.s == n.abil)); });
@@ -1058,7 +1085,7 @@ void Battle::run(const std::string &id, const Node &from) {
         }
     }
     else if (c == "CEffectUserData") {}                              // the timing of beams: their behaviour on the target carries it here
-    else missing["effect " + c]++;
+    else missing["effect " + c + (ask == "ids" ? " " + id : "")]++;
 }
 
 // ---------------------------------------------------------------- damage
@@ -1183,6 +1210,7 @@ void Battle::damage(const std::string &id, const Node &n) {
 }
 void Battle::strike(int u, double amount, const std::string &kind, const std::string &eff, const Node &n, bool sure) {
     if (!there(u)) return;
+    if (h.units[u].stand) { if (sure) h.killUnit(u, 0, true); return; }      // a placeholder takes no blows; told to go, it goes
     if (st(u).dirty) recompute(u);
     Unit *x = &h.units[u];
     if (amount <= 0 || (!sure && (x->stateOn.count(8) || us[u].m.has("Invulnerable") || us[u].def->invulnerable || us[u].m.has("Stasis")))) return;
@@ -1297,7 +1325,7 @@ void Battle::strike(int u, double amount, const std::string &kind, const std::st
         auto last = us[u].m.death;
         Node k = here(nullptr, u);
         k.up = std::make_shared<Node>(n);
-        h.killUnit(u, n.caster, false, kindOf());
+        h.killUnit(u, flag("effect", eff, "Flags[NoKillCredit]") && !there(n.caster) ? 0 : n.caster, false, kindOf());      // replays name nobody for a NoKillCredit end whose caster is gone (a broodling outliving its escort), else the caster (a shade's adept, a suicide the unit itself)
         for (auto &e : last) if (e.second >= 1 || rnd() <= e.second) run(e.first, k);
     }
 }

@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
     if (argc < 3) return puts("usage: tavern <work> <src> [options]"), 2;
     setvbuf(stdout, nullptr, _IONBF, 0);
     std::string work = argv[1], src = argv[2], pak = work + "/tavern.pak";
-    struct Shot { int sec; std::string file; };
+    struct Shot { int sec; std::string file; int step = 0; };      // step 1..15: a picture inside that second, after so many sixteenths
     std::vector<Shot> shots;
     float zoom = 1, small = 1;
     double runFor = 0;
@@ -147,7 +147,7 @@ int main(int argc, char **argv) {
         else if (k == "autocam") g.autoCamera = v == "1";
         else if (k == "all") g.h.allComputers = v == "1";           // the computer plays for the player as well
         else if (k == "speed") g.speed = (float)atof(v.c_str());
-        else if (k == "shot") shots.push_back({atoi(v.c_str()), v.substr(v.find(':') + 1)});
+        else if (k == "shot") { double at = atof(v.c_str()); int sec = (int)at; shots.push_back({sec, v.substr(v.find(':') + 1), (int)((at - sec) * 16 + .5) % 16}); }
         else g.h.options[k] = v;
     }
     SetProcessDPIAware();
@@ -183,7 +183,7 @@ int main(int argc, char **argv) {
         int last = 0;
         for (auto &s : shots) last = std::max(last, s.sec);
         double worst = 0;
-        int made = 0;
+        int made = 0, before = 0;
         std::vector<int16_t> heard;
         for (int sec = 0; sec <= last; sec++) {
             bool soon = false;                                // particles need the moments before a picture as well
@@ -192,6 +192,12 @@ int main(int argc, char **argv) {
                 g.stepNow(62);
                 SceneP a, b;
                 if (soon && g.scenes(a, b)) f.draw(*a, *b, 1, W, H);
+                for (auto &s : shots) if (s.sec == sec && s.step == k + 1 && g.scenes(a, b)) {
+                    if (bare) { auto q = std::make_shared<Scene>(*b); q->ui.clear(); q->tags.clear(); q->msgs.clear(); q->fade = 0; a = b = q; }
+                    f.draw(*a, *b, 1, W, H); glFinish();
+                    printf("shot %s at %d s + %d/16: %s\n", s.file.c_str(), sec, s.step, bmp(s.file.c_str()) ? "saved" : "NOT SAVED");
+                    if (made) if (auto *q = b->unit(made)) printf("   unit %d anim %c act %s age %.0f\n", made, q->anim, q->act.c_str(), q->age);
+                }
                 if (wav.empty()) continue;
                 g.sound.drain();
                 heard.resize(heard.size() + 2976 * 2);
@@ -214,17 +220,24 @@ int main(int argc, char **argv) {
                 else if (what == "make") {                        // @60:make:Marine,1,-2,0[,behaviour] next to the middle of the view
                     char type[64] = "", plus[64] = ""; int owner = 1;
                     sscanf(arg, "%63[^,],%d,%f,%f,%63s", type, &owner, &x, &y, plus);
+                    before = made;
                     made = g.h.makeUnit(type, owner, (int)((b->cx + x) * 4096), (int)((b->cy + y) * 4096), 270 * 4096);
                     if (*plus) g.h.battle->addBehavior(made, g.h.vm.str(plus), 1, nullptr, 0);
                 }
-                else if (what == "cast") { Ord o; o.abil = arg; printf("cast %s: %d\n", arg, (int)g.h.battle->order(made, o, 0)); }      // the unit made last
+                else if (what == "cast") {      // the unit made last; cast:Abil>  at the one made before it
+                    std::string ab = arg; Ord o;
+                    if (!ab.empty() && ab.back() == '>') { ab.pop_back(); o.kind = 2; o.unit = before; }
+                    o.abil = ab;
+                    printf("unit %d %s alive %d keeper %d has it %d, target %d\n", made, g.h.vm.cstr(g.h.units[made].type).c_str(), (int)g.h.units[made].alive, g.h.battle->st(made).keeper, (int)g.h.battle->st(made).def->can(ab), before);
+                    printf("cast %s: %d (%s)\n", arg, (int)g.h.battle->order(made, o, 0), g.h.cat.find("abil", ab) ? g.h.battle->whyNot(made, g.h.battle->adef(ab)).c_str() : "no such ability");
+                }
                 else if (what == "key") { g.h.key(id, true); g.h.key(id, false); }
                 else if (what == "pad") { Input q; f.px = f.px ? f.px : 1; q.pad = id; f.frame(q, W, H, .016f); Sleep(2); q.pad = 0; f.frame(q, W, H, .016f); printf("pad %d at %d s: pointer %.0f,%.0f\n", id, sec, f.px, f.py); act = true; }
                 else if (what == "hover") { f.px = x; f.py = y; f.showPointer = hover = true; }
                 else if (what == "tap" || what == "right") { f.draw(*a, *b, 1, W, H); printf("%s %.0f,%.0f at %d s: button %d, unit %d\n", what.c_str(), x, y, sec, f.ui.hit(x, y), f.r.pick(x, y)); f.press(x, y, what == "right"); act = true; }
             }
             if (act) g.stepNow(124);
-            for (auto &s : shots) if (s.sec == sec) {
+            for (auto &s : shots) if (s.sec == sec && !s.step) {
                 g.scenes(a, b);
                 if (bare) { auto q = std::make_shared<Scene>(*b); q->ui.clear(); q->tags.clear(); q->msgs.clear(); q->fade = 0; a = b = q; }
                 f.draw(*a, *b, 1, W, H);

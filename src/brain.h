@@ -36,6 +36,8 @@ struct Map {
     int board, cards, shop, boxes, box, shown, placing, placeSet, money, gas, level, levelCost, gasCost, limit, life, hero, heroes, banned, heroOff, freeRefresh, refreshCost, locked, stopRefresh, queue, outcome, round, phase, rank, ups, extra, lastLoss, number;
     bool good = true;
     std::set<int> active;                                                        // heroes with a skill that is used by hand
+    int opt(const char *name) const;                                             // like var(), but -1 and no fault when the map has no such name
+    int cIdent2 = -1, cSpecial = -1, bTrig = -1, adunSize = 0, adunKind = -1, adunValue = -1, adunCost = -1;     // more fields, for the rules for heroes
     int32_t m(int a) const { return h.vm.mem[a]; }
     int cardOf(int p, int i) const { return board + (p * 8 + i) * cardSize; }
     int templ(int t) const { return cards + t * cardSize; }
@@ -68,6 +70,10 @@ struct Player {                                                                 
     int heroUses = 0;
     uint64_t heroState = 0, boxState = 0, tried = 0;                             // choices that led nowhere while nothing else changed
     int same = 0;
+    int ruleRound = -1, ruleUses[3] = {}, ruleHero = 0, ruleAim = 0, ruleWhen = 0, ruleMoney = 0, picks = 0;     // the rules for heroes: uses in this round, the use still being judged
+    uint32_t ruleFailed[3] = {};                                                 // per hero, targets (bit 0: none) that changed nothing in this round
+    uint64_t ruleState = 0, ruleKey = 0, ruleNo[3] = {};                         // a use on a card that did nothing: not again until that card or the tavern changes
+    bool ruleOpen = false, ruleFirst = false;
 };
 
 struct Brain {
@@ -82,9 +88,21 @@ struct Brain {
     std::function<int(int p, const Seen &)> force;                                              // training can prescribe an action, -1 = none
     int think(int p, int net, double heat);
     void told(int p, int action);
+    // Written rules for the heroes' skills, on every level of play; the network leaves the skills to them (ai.hero=0: the old way)
+    int hero(int p, int when, int card);                                         // when: 0 any time, 1 before the turn ends, 2 before card is sold; 0 = nothing, else hero + 8 * card to select
+    int pick(int p);                                                             // answer to a question a hero's skill asks: 0 none, -1 the button below, else the choice
+    bool heroRules(int p);
+    bool ruled(int p, int heroId);                                               // its skill is left to the rules for heroes, not to the network
+    bool netPlays(int p);
+    int option(int p, const char *key, int def);                                 // ai.<p>.<key>, else ai.<key>, as EngineOption reads them
+    const std::string &heroName(int heroId);
+    void judge(int p, int effect);                                               // the last use of the rules: 0 changed nothing, 1 did something, 2 the round ended first
+    std::function<void(int p, int round, int k, int aim, int when, int effect, int money)> onHero;   // tests listen here
+    int rulesOn[16] = {};                                                        // 0 not read yet, 1 off, 2 on
+    std::unordered_map<int, std::string> heroNames;                              // hero number -> its name in the script
     void see(int p, Seen &s, const Net *names);
     void news(int p);                                                            // a new round: what has grown, how the last fight went
-    void reset() { for (auto &x : pl) x = Player(); }
+    void reset() { for (auto &x : pl) x = Player(); for (auto &r : rulesOn) r = 0; }
     std::unordered_map<int32_t, int> ids;                                        // interned text -> name number
     const Net *idsOf = nullptr;
     int nameId(int32_t text, const Net *n);

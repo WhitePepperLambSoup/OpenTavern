@@ -368,11 +368,19 @@ def main():
     print("holes in the ground: %d cells, their floor: %s" % (int((cell & 4 > 0).sum()), mv.GROUND))
     files, used, table, bad = {}, {}, [], collections.Counter()
     have, nobody, want, dead = {}, [], collections.Counter(), []
-    missile = {}                                             # missiles have their own kind of actor
+    missile, token = {}, {}                                  # missiles have their own kind of actor; token: the unit it is written for
     for i, l in D.e["actor"].items():
         if not l[0].tag.startswith("CActorMissile"): continue
         u = next((x.get("unitName") for x in reversed(l) if x.get("unitName")), None) or D.val("actor", i, "UnitName") or i
         missile.setdefault(u.replace("##id##", i), i)
+        token[i] = u.replace("##id##", i)
+    for i, l in D.e["actor"].items():                        # or come with the birth of a missile they do not name
+        if not l[0].tag.startswith("CActorMissile"): continue
+        for x in l:
+            for on in x.findall("On"):
+                b = re.match(r"UnitBirth\.(\w+)$", on.get("Terms", "").strip()) if on.get("Send") == "Create" else None
+                if b: missile.setdefault(b.group(1), i)
+    ammo = {pack_fx.fill(D.val("effect", e, "AmmoUnit"), id=e) for e in net["effect"] if D.e["effect"][e][0].tag == "CEffectLaunchMissile"}
     def load(mod, u, quiet=False):
         path = model_path(D, mod, u)
         if not path.endswith(".m3"):
@@ -393,10 +401,14 @@ def main():
         return have[path], float((s.get("value") or "1").split(",")[0]) if s is not None else 1.0
     for u in sorted(units):
         a = actor.get(u) or missile.get(u)
-        if not a: bad["no actor"] += 1; nobody.append(u); continue
-        mod = D.val("actor", a, "Model", "##unitName##").replace("##unitName##", u).replace("##id##", a)
+        if not a:
+            bad["no actor"] += 1; nobody.append(u)
+            if u in ammo: table.append(u + "\t-")             # a missile the game shows nothing of
+            continue
+        mod = D.val("actor", a, "Model", "##unitName##").replace("##unitName##", token.get(a, u)).replace("##id##", a)
         m = load(mod, u)
         if m: table.append("%s\t%s\t%.4f\t%s\t%s" % (u, m[0], m[1], D.val("unit", u, "Height", "0"), D.val("model", mod, "RadiusLoose") or D.val("model", mod, "SelectionRadius") or ".5"))
+        elif u in ammo and "invisible" in model_path(D, mod, u): table.append(u + "\t-")
         if a in missile.values(): continue
         snd, voice, body = pack_fx.deaths(D, u, a)
         b = load(body, u, True) if body and body != mod else None
@@ -419,13 +431,26 @@ def main():
         m = load(mod, who, True) if mod else None
         if snd or m: rows.append("\t".join([kind, what, event, where, who or "-", snd or "-", m[0] if m else "-", "%.4f" % (m[1] if m else 1), *map(str, sized)]))
     files["links.tsv"] = "\n".join(rows).encode()
+    files["casts.tsv"] = "\n".join("\t".join(r) for r in pack_fx.casts(D, net, {u: a for u, a in actor.items() if u in units})).encode()
     rows = []
     for e, style, mod in pack_fx.beams(D, net["effect"]):
         m = load(mod, "", True)
         if m: rows.append("%s\t%s\t%s\t%.4f" % (e, style, m[0], m[1]))
         else: bad["beam without a model"] += 1
+    for u, b in pack_fx.trails(D, missile, units):            # from a missile to its target while it flies: "@" and the missile
+        m = load(D.val("actor", b, "Model", "##id##").replace("##id##", b), "", True)
+        if m: rows.append("@%s\tm\t%s\t%.4f" % (u, m[0], m[1]))
     files["beams.tsv"] = "\n".join(rows).encode()
     print("beams: %d" % len(rows))
+    files["tints.tsv"] = "\n".join("%s\t%s\t%.4f\t%.4f\t%.4f\t%.3f" % (b, who or "-", *c) for b, who, *c in pack_fx.tints(D, net, {v: k for k, v in actor.items()})).encode()
+    looks, hit = pack_fx.shields(D, net["effect"])
+    shown = {}                                                # how shields light up when they are hit; their models go with the named ones
+    for k, v, ripple, *size in looks:
+        for a in (v, ripple):
+            m = load(D.val("actor", a, "Model", "##id##").replace("##id##", a), "", True) if a in D.e["actor"] else None
+            if m: shown["a:" + a] = "a:%s\t%s\t%.4f\t0" % (a, m[0], m[1])
+    files["shields.tsv"] = "\n".join(["V\t%s\t%s\t%s\t%.3f\t%.3f\t%.3f\t%.3f" % l for l in looks] + ["E\t%s\t%s" % x for x in sorted(hit.items())]).encode()
+    print("tints %d, shield looks %d for %d effects" % (files["tints.tsv"].count(b"\n") + 1, len(looks), len(hit)))
     say, mute = [], []                                        # appearances the script asks for by name
     def several(mod):                                         # a model that comes in variations: 0, 1, 2 ...
         path, n, o = model_path(D, mod), int(D.val("model", mod, "VariationCount") or 0), []
@@ -453,6 +478,7 @@ def main():
             if kinds and not m: say.append("m:%s\t%s\t%.4f\t0" % (s, kinds[0][1], size))
             say += ["m:%s#%d\t%s\t%.4f\t0" % (s, i, f, size) for i, f in kinds]
             if not m and not kinds: mute.append(s)
+    say += [r for k, r in shown.items() if not any(s.startswith(k + "\t") for s in say)]
     files["named.tsv"] = "\n".join(say).encode()
     print("appearances tied to behaviours and effects: %d, named by the script: %d" % (len(rows), len(say)))
     print("named by the script but not shown: %s" % " ".join(mute))

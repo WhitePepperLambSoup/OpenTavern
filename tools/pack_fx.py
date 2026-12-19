@@ -27,6 +27,8 @@ def reach(D, src, units):
                         if v in D.e[k]: todo.append((k, v))
                     if kind == "unit" and c.tag == "AbilArray" and v in D.e["abil"]: todo.append(("abil", v))
                     if kind in ("effect", "behavior") and v in D.e["unit"] and c.tag in ("AmmoUnit", "SpawnUnit", "Unit", "Dummy"): todo.append(("unit", v))
+        if kind == "effect" and D.e["effect"][i][0].tag == "CEffectLaunchMissile":           # the ammunition the defaults name: ##id##Weapon
+            todo.append(("unit", fill(D.val("effect", i, "AmmoUnit"), id=i)))
     return seen
 
 
@@ -108,6 +110,133 @@ def links(D, net, unitOf):
                     at, event = "Target" if at == "Effect" else at, "Start"
                 row = (m.group(1)[0], m.group(2), event, at[:1], who, *got)
                 if row not in seen: seen.add(row); out.append(row)
+    return out
+
+
+def casts(D, net, actor):
+    """(ability, stage, unit type, animation) of the moves a unit makes when it prepares, casts or channels an ability:
+    the actor's "Abil.X.SourceCastStart" and the like that send AnimPlay or AnimBracketStart. Animation: spell, attack, birth or work."""
+    out, seen = [], set()
+    wearers = collections.defaultdict(list)                                     # actor -> the unit types that look like it
+    for u, a in actor.items(): wearers[a].append(u)
+    for i, l in D.e["actor"].items():
+        if l[0].get("default") == "1" or not l[0].tag.startswith("CActorUnit") or i not in wearers: continue
+        who = next((x.get("unitName") for x in reversed(l) if x.get("unitName")), None) or i
+        for x in D.chain("actor", i):
+            for on in x.findall("On"):
+                terms = [t.strip() for t in fill(on.get("Terms", ""), id=i, unitName=who).split(";")]
+                m = re.match(r"Abil\.(\w+)\.Source(Prep|Cast|Channel)Start$", terms[0])
+                send = fill(on.get("Send", ""), id=i, unitName=who).split()
+                if not m or m.group(1) not in net["abil"] or len(send) < 2 or send[0] not in ("AnimPlay", "AnimBracketStart") or on.get("Target"): continue
+                if any(t and not re.match(PLAIN, t) for t in terms[1:]): continue
+                props = send[2] if len(send) > 2 else send[1]
+                if send[0] == "AnimBracketStart" and len(send) > 3: props = send[3]          # name, start, then the part that holds
+                words = set(props.replace(",", " ").split())
+                tag = "attack" if "Attack" in words else "birth" if "Birth" in words else "work" if "Work" in words else \
+                      "spell" if "Spell" in words or words <= {"A", "B", "C", "D", "E", "01", "02", "03", "Start", "End", "Fast", "Slow"} else ""
+                if not tag: continue
+                for u in wearers[i]:
+                    row = (m.group(1), m.group(2), u, tag)
+                    if row not in seen: seen.add(row); out.append(row)
+    return out
+
+
+def tint(send):
+    """(r, g, b, fade in s) of "SetTintColor {r,g,b strength} fade ..." or "SetTintColor r,g,b fade ...", or None."""
+    m = re.match(r"SetTintColor\s+(?:\{\s*([\d.]+),([\d.]+),([\d.]+)\s+([-\d.]+)\s*\}|([\d.]+),([\d.]+),([\d.]+))\s*([\d.]+)?", send or "")
+    if not m: return None
+    c = [float(v) for v in (m.group(1, 2, 3) if m.group(1) else m.group(5, 6, 7))]
+    k = float(m.group(4)) if m.group(1) else 1.0
+    return tuple(round(v / 255 * k, 4) for v in c) + (float(m.group(8) or 0),)
+
+
+def tints(D, net, unitOf):
+    """(behaviour, only this unit type, r, g, b, fade) of every colour a behaviour gives the unit that has it."""
+    out, seen = [], set()
+    def made(i):                                                                # the colour an actor gives its unit when it is created
+        for x in D.chain("actor", i) if i in D.e["actor"] else ():
+            for on in x.findall("On"):
+                if on.get("Terms", "").strip(" ;") == "ActorCreation" and on.get("Target") == "_Unit" and tint(on.get("Send")): return tint(on.get("Send"))
+        return None
+    for i, l in D.e["actor"].items():
+        if l[0].get("default") == "1": continue
+        who = unitOf.get(i, "")
+        if l[0].tag.startswith("CActorUnit") and not who: continue
+        for x in D.chain("actor", i):
+            for on in x.findall("On"):
+                terms = [t.strip() for t in fill(on.get("Terms", ""), id=i, unitName=who or i).split(";")]
+                m = re.match(r"Behavior\.(\w+)\.On$", terms[0])
+                if not m or m.group(1) not in net["behavior"] or any(t and not re.match(PLAIN, t) for t in terms[1:]): continue
+                send = on.get("Send", "")
+                if tint(send) and (on.get("Target") == "_Unit" or (who and not on.get("Target"))): c = tint(send)
+                elif send.split()[:1] == ["Create"] and not on.get("Target"): c = made(send.split()[1] if len(send.split()) > 1 else i)
+                else: continue
+                row = (m.group(1), who) + c if c and min(c[:3]) >= 0 else None
+                if row and row[:2] not in seen: seen.add(row[:2]); out.append(row)
+    return out
+
+
+def shields(D, effects):
+    """How shields light up when they take a blow: ([(kind, look actor, ripple actor, smallest radius, largest radius, blow of the smallest ripple, of the largest)], {effect: kind}).
+    Kinds: F turned towards the blow, H the same without a ripple, A all around. Attack actors say which for the blows they show."""
+    imp = next((i for i, l in D.e["actor"].items() if l[0].tag == "CActorShieldImpact" and l[0].get("default") != "1"), None)
+    if not imp: return [], {}
+    looks = []
+    for k, field in (("F", "VisualDirectionalFacer"), ("H", "VisualDirectionalHeader"), ("A", "VisualDirectionless")):
+        v = D.val("actor", imp, field)
+        if v in D.e["actor"]: looks.append((k, v, D.val("actor", v, "Ripple") or "-") + tuple(float(D.val("actor", v, f) or 0) for f in ("RadiusMin", "RadiusMax", "ScaleDamageMin", "ScaleDamageMax")))
+    out = {}
+    for i, l in D.e["actor"].items():
+        if l[0].tag != "CActorAction" or l[0].get("default") == "1": continue
+        chain = D.chain("actor", i)
+        att = {}
+        for x in chain:
+            for a, b in x.attrib.items():
+                if a not in ("id", "parent", "default") and b: att.setdefault(a, b)
+        kind = {"": "F", "Header": "H", "Full": "A"}.get(D.val("actor", i, "ShieldFlashType"))
+        if not kind: continue
+        hits = [fill(att.get("effectAttack", ""), id=i, **att)]               # an attack that strikes at once is its own impact
+        for x in chain:
+            for on in x.findall("On"):
+                if on.get("Send") not in ("ActionImpact", "ActionDamage"): continue
+                m = re.match(r"Effect\.(\w+)\.Start$", fill(on.get("Terms", ""), id=i, **att).split(";")[0].strip())
+                if m: hits.append(m.group(1))
+        for e in hits:
+            if e in effects: out.setdefault(e, kind)
+            for d in below(D, e):                                               # the blows further down the tree
+                if d in effects: out.setdefault(d, kind)
+    return looks, out
+
+
+def below(D, e, depth=4):
+    """The damage effects in the tree under effect e."""
+    out, todo, seen = [], [(e, 0)], set()
+    while todo:
+        i, n = todo.pop()
+        if i in seen or i not in D.e["effect"]: continue
+        seen.add(i)
+        if i != e and D.e["effect"][i][0].tag == "CEffectDamage": out.append(i)
+        if n >= depth: continue
+        for x in D.e["effect"][i]:
+            for c in x.iter():
+                for v in c.attrib.values():
+                    if v in D.e["effect"] and v != i: todo.append((v, n + 1))
+    return out
+
+
+def trails(D, missile, units):
+    """(missile unit, beam actor) of beams that run from a missile in flight to what it flies at."""
+    out = []
+    for u in sorted(units):
+        a = missile.get(u)
+        if not a: continue
+        for x in D.chain("actor", a):
+            for on in x.findall("On"):
+                s = (on.get("Send") or "").split()
+                if len(s) == 2 and s[0] == "Create" and on.get("Terms", "").split(";")[0].strip() in ("MotionPhaseStart", "UnitBirth", "ActorCreation") and s[1] in D.e["actor"] \
+                        and D.e["actor"][s[1]][0].tag.startswith("CActorBeam") and (u, s[1]) not in out:
+                    host = next((h.get("Subject") for y in D.chain("actor", s[1]) for h in y.findall("HostLaunch") if h.get("Subject")), "")
+                    if host == "_Missile": out.append((u, s[1]))
     return out
 
 

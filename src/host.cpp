@@ -297,6 +297,7 @@ void Host::killUnit(int n, int killer, bool remove, int how) {
     units[n].removed = remove || how == 1;
     units[n].goneAt = now;
     units[n].prop[0] = 0;
+    if (units[n].stand) { units[n].removed = true; return; }      // placeholders go without a word: nobody killed anything, no death to react to
     if (onGone) onGone(n, remove ? -1 : killer);
     Ctx x;
     x.unit = n; x.unit2 = killer; x.player = units[n].owner; x.death = true; x.how = how;
@@ -482,6 +483,8 @@ void Host::bindAll() {
     N(EngineReport) reports.push_back(S(0)); E
     N(NetThink) return 0; E                                       // brain.cpp puts the real ones here
     N(NetTold) return 0; E
+    N(NetHero) return 0; E
+    N(NetPick) return 0; E
     N(EngineAs) if (cur) cur->c.player = a[0]; E
     N(PlayerType) return a[0] == human && !allComputers ? C("c_playerTypeUser") : a[0] >= 1 && a[0] <= players ? C("c_playerTypeComputer") : C("c_playerTypeNone"); E
     N(PlayerName) return vm.str(a[0] == human ? "玩家" : "电脑 " + std::to_string(a[0])); E
@@ -803,7 +806,7 @@ void Host::bindAll() {
     N(UnitGroupCenterOfGroup) if (!GOK(0) || groups[a[0]].empty()) return 0; int64_t x = 0, y = 0; for (int u : groups[a[0]]) { x += units[u].x; y += units[u].y; } int64_t n = (int64_t)groups[a[0]].size(); return point((int32_t)(x / n), (int32_t)(y / n)); E
     N(UnitGroupSelected) std::vector<int> g; for (int i = 1; i < (int)units.size(); i++) if (units[i].alive && a[0] >= 0 && a[0] < 32 && (units[i].selected >> a[0] & 1)) g.push_back(i); return group(g); E
     N(UnitGroup) std::vector<int> g; const std::string &ty = S(0); int cap = a[4] > 0 ? a[4] : 1 << 30;
-        for (int i = 1; i < (int)units.size() && (int)g.size() < cap; i++) { auto &u = units[i]; if (u.removed || u.in || (!ty.empty() && vm.cstr(u.type) != ty) || (a[1] >= 0 && a[1] < 16 && u.owner != a[1])) continue; if (a[2] > 0 && !inside(a[2], u.x, u.y)) continue; if (!filterOk(a[3], u)) continue; g.push_back(i); }
+        for (int i = 1; i < (int)units.size() && (int)g.size() < cap; i++) { auto &u = units[i]; if (u.removed || u.in || u.stand || (!ty.empty() && vm.cstr(u.type) != ty) || (a[1] >= 0 && a[1] < 16 && u.owner != a[1])) continue; if (a[2] > 0 && !inside(a[2], u.x, u.y)) continue; if (!filterOk(a[3], u)) continue; g.push_back(i); }
         return group(g); E
     N(UnitGroupFilter) if (!GOK(2)) return group({}); std::vector<int> g; const std::string &ty = S(0); int cap = a[4] > 0 ? a[4] : 1 << 30;
         for (int i : groups[a[2]]) { auto &u = units[i]; if ((int)g.size() >= cap) break; if ((!ty.empty() && vm.cstr(u.type) != ty) || (a[1] >= 0 && a[1] < 16 && u.owner != a[1]) || !filterOk(a[3], u)) continue; g.push_back(i); } return group(g); E

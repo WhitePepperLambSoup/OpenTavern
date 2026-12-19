@@ -7,6 +7,8 @@ native string EngineName(text t);
 native void EngineAs(int player);                                // what follows counts as done by this player
 native int NetThink(int player, int net, int heat);              // src/brain.cpp: 0 when there is no network, else 1 + what to do
 native void NetTold(int player, int action);                     // what the written rules do, for training
+native int NetHero(int player, int when, int card);             // src/brain.cpp: a hero skill the rules for heroes want now; when: 0 any time, 1 before the turn ends, 2 before card is sold; 0 = none, else hero + 8 * card to select
+native int NetPick(int player);                                  // their answer to a question the hero's skill asks: 0 none, -1 the button below, else the choice
 
 const int xai_board = gv__upper_limit_of_player_cards;
 const int xai_shop = gv__card_count_in_shop;
@@ -205,6 +207,16 @@ int xai_when(int p, int level) {
 
 void xai_note(int p, string what);
 
+// The hero's skill when the rules for heroes (src/brain.cpp) want it, on every level of play.
+bool xai_hero(int p, int when, int card) {
+    int h = NetHero(p, when, card);
+    if (h <= 0) { return false; }
+    if (h / 8 > 0) { gv_玩家已选择的卡牌[p] = h / 8; }
+    xai_did[p] = "hero " + IntToString(h);
+    EngineAs(p); gf_尝试使用角色技能(p, h - h / 8 * 8); EngineAs(0);
+    return true;
+}
+
 // One step of one player. False: nothing more to do in this round.
 bool xai_act(int p) {
     int i;
@@ -245,6 +257,7 @@ bool xai_act(int p) {
             else if (full == false) { xai_did[p] = "enter stored"; NetTold(p, 15 + i); gf_暂存商品尝试进场(p); return true; }
             else {
                 v = xai_worth(p, t);
+                if (v > low * 1.1 && xai_hero(p, 2, weak)) { return true; }
                 if (v > low * 1.1) { xai_did[p] = "sell for stored"; NetTold(p, 35 + weak); gv_玩家已选择的卡牌[p] = weak; gf_尝试出售场上卡牌(p, gv_玩家已选择的卡牌[p], 1); return true; }
                 if (xai_copies(p, t) < 2 || kept >= 5) { xai_did[p] = "sell stored"; NetTold(p, 21 + i); gf_尝试出售暂存卡牌(p); return true; }
             }
@@ -301,6 +314,7 @@ bool xai_act(int p) {
                 }
             }
             else if (high > low * (1.0 + EngineOption(p, "swap", 20) / 100.0) + 50.0) {
+                if (xai_hero(p, 2, weak)) { return true; }
                 xai_did[p] = "swap " + EngineName(gv_cards_of_players[p][weak].lv_name) + " for " + EngineName(gv_已设计的卡牌模板[t].lv_name);
                 gv_玩家已选择的卡牌[p] = weak;
                 NetTold(p, 35 + weak);
@@ -348,6 +362,7 @@ bool xnet_act(int p, int a) {
     if (a < 24) { gv_玩家已选择的陈列商品[p] = a - 15; gf_尝试暂存商品(p); return true; }
     if (a < 30) { xai_buy(p, a - 15); return true; }
     if (a < 36) { gv_玩家已选择的陈列商品[p] = a - 21; gf_尝试出售暂存卡牌(p); return true; }
+    if (a < 43 && xai_hero(p, 2, a - 35)) { return true; }
     if (a < 43) { gv_玩家已选择的卡牌[p] = a - 35; gf_尝试出售场上卡牌(p, a - 35, 1); return true; }
     if (a < 50) { gv_玩家已选择的卡牌[p] = a - 42; gf_尝试升级卡牌(p); return true; }
     if (a < 57) { gf_ActSelectPosition(p, a - 49); return true; }
@@ -356,14 +371,19 @@ bool xnet_act(int p, int a) {
 }
 bool xai_step(int p) {
     int net = EngineOption(p, "net", 1);
-    int a = 0;
+    int a = NetPick(p);
+    if (a > 0) { xai_did[p] = "hero answer"; NetTold(p, 56 + a); gf_选择对话框执行选择(p, gv_当前有效的选择对话框索引[p], a); return true; }
+    if (a < 0) { xai_did[p] = "hero answer"; NetTold(p, 4); gf_选择对话框执行下方按钮(p, gv_当前有效的选择对话框索引[p]); return true; }
+    if (xai_hero(p, 0, 0)) { return true; }
     if (net > 0) {
         gf_更新指定玩家主动刷新陈列商品需要晶体矿数(p);
         a = NetThink(p, net, EngineOption(p, "heat", 0));
     }
     xai_net[p] = a > 0;
+    if (a == 1 && xai_hero(p, 1, 0)) { return true; }
     if (a > 0) { xai_did[p] = "net " + IntToString(a - 1); return xnet_act(p, a - 1); }
-    return xai_act(p);
+    if (xai_act(p)) { return true; }
+    return xai_hero(p, 1, 0);
 }
 
 void xai_note(int p, string what) {

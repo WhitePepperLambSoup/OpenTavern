@@ -1376,6 +1376,7 @@ void Render::frame(const Scene &was, const Scene &is, float mixU, const Camera &
         const Look &l = looks[q.look];
         float x = q.x, y = q.y, h3 = q.h;
         if (q.beam) {
+            if (!q.unit) for (auto &o : was.things) if (o.id == q.id) { x = o.x + (x - o.x) * mixU; y = o.y + (y - o.y) * mixU; h3 = o.h + (h3 - o.h) * mixU; break; }      // from a missile: moves with it
             float z = height(x, y) + h3, to[3] = {q.tx, q.ty, height(q.tx, q.ty) + q.th}, age2 = std::max(0.f, q.age - (1 - mixU) * (is.t - was.t));
             for (auto &o : was.things) if (o.id == q.id && !q.aim) { to[0] = o.tx + (q.tx - o.tx) * mixU; to[1] = o.ty + (q.ty - o.ty) * mixU; break; }
             auto z2 = muzzle.find(q.unit);

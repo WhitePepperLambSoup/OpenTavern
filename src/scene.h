@@ -3,6 +3,7 @@
 #pragma once
 #include "battle.h"
 #include <atomic>
+#include <unordered_set>
 
 struct SUnit {
     int id = 0, look = -1, team = 0, owner = 0;
@@ -54,7 +55,7 @@ struct SceneMaker {
     std::atomic<int> shapeW{16}, shapeH{9};           // of the picture: corners are where the screen has them
     void widen(Scene &s) const;
     void spread(Scene &s) const;                                // room for the two army values between the faces
-    void forget() { sparks.clear(); held.clear(); cache.clear(); auras.clear(); }       // before another match
+    void forget() { sparks.clear(); held.clear(); cache.clear(); auras.clear(); tintOf.clear(); shieldWas.clear(); }       // before another match
     std::unordered_map<std::string, int> looks;       // unit type, "a:"actor, "m:"model or file name -> appearance, filled by the renderer
     std::vector<float> length;                        // of each appearance as an effect, ms
     std::unordered_map<int32_t, int> cache;
@@ -69,8 +70,20 @@ struct SceneMaker {
     struct Death { std::string sound, voice, say; int body = -1; };
     std::unordered_map<std::string, Fx> fx;
     std::unordered_map<std::string, std::vector<Link>> links;                   // "B:name:On"
+    std::unordered_map<std::string, std::string> castAnim;                      // "abil:Cast:unit type" -> the animation the caster plays (spell, attack, work, birth)
+    struct Spell { std::string act; int64_t at = 0; bool hold = false; };
+    std::unordered_map<int, Spell> spellOf;                                     // unit -> the cast it is showing
     std::unordered_map<std::string, Death> deaths;
     std::unordered_map<int32_t, const std::vector<Link> *> auras;               // behaviour -> models worn while it lasts
+    struct Tint { std::string only; float rgb[3]; };
+    std::unordered_map<std::string, std::vector<Tint>> tints;                   // the colour a behaviour gives the unit that has it
+    std::unordered_map<int32_t, const std::vector<Tint> *> tintOf;
+    struct Plate { int look = -1, ripple = -1; float lo = 0, hi = 0, weak = 0, strong = 0; };      // how shields light up when hit: turned to the blow, the same without a ripple, all around; radius and blow limits
+    Plate plates[3];
+    std::unordered_map<std::string, int> shieldHit;                             // blow -> which of the plates
+    std::vector<float> shieldWas;                                               // shields of each unit at the last picture
+    std::unordered_set<std::string> quiet;                                      // missiles the game shows nothing of
+    std::unordered_map<std::string, int> trail;                                 // missile -> beam from it to what it flies at
     struct Spark { SThing t; int64_t t0; float len; bool hold = false; };
     std::vector<Spark> sparks;
     float reach = 45;                                                           // effects further from the view centre are left out

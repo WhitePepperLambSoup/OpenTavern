@@ -37,6 +37,8 @@ const ADef &Battle::adef(const std::string &id) {
         d.finish = num("abil", id, "FinishTime") + num("abil", id, "CastOutroTime");
         d.firm[0] = on("UninterruptibleArray[Prep]"); d.firm[1] = on("UninterruptibleArray[Cast]"); d.firm[2] = on("UninterruptibleArray[Channel]"); d.firm[3] = on("UninterruptibleArray[Finish]");
         d.energy = num("abil", id, "Cost[0].Vital[Energy]");
+    d.life = num("abil", id, "Cost[0].Vital[Life]");          // stimpacks cost life
+    d.shields = num("abil", id, "Cost[0].Vital[Shields]");
         d.cool = num("abil", id, "Cost[0].Cooldown.TimeUse");
         d.key = str("abil", id, "Cost[0].Cooldown.Link", ("Abil/" + id).c_str());
         d.chargeKey = str("abil", id, "Cost[0].Charge.Link", ("Abil/" + id).c_str());
@@ -64,6 +66,7 @@ const ADef &Battle::adef(const std::string &id) {
                     if (k.name == "EffectArray" && q && *q == "Start" && !val(&k).empty()) d.start.push_back(val(&k));
                 }
                 if (ix && (*ix == "Stats" || *ix == "Abils" || *ix == "Actor")) longest = std::max(longest, delay + dur);
+                if (ix && *ix == "Stats") d.morphSwitch = delay;
             }
             if (longest >= 0) d.morph = longest;
         }
@@ -79,6 +82,21 @@ const std::vector<const ADef *> &Battle::autos(const UDef &d) {
     for (auto &a : d.abils) { const ADef &x = adef(a); if (x.automatic && x.kind != ADef::OTHER) o.push_back(&x); }
     return autoOf[&d] = o;
 }
+std::string Battle::whyNot(int u, const ADef &a) {
+    US &s = st(u);
+    if (s.abilOff.count(a.id)) return "off by script";
+    if (s.m.abilOff.count(a.id)) return "off by behaviour";
+    if (s.m.classOff.count(a.cls) && !s.m.abilOn.count(a.id)) return "class off";
+    if (s.m.has("DisableAbils") && !s.m.abilOn.count(a.id)) return "abilities disabled";
+    auto i = s.cd.find(a.key);
+    if (i != s.cd.end() && i->second > t() + EPS) return "cooling down";
+    if (a.energy > 0 && fl(h.units[u].prop[4]) + 1e-3 < a.energy) return "no energy";
+    if (a.life > 0 && fl(h.units[u].prop[0]) <= a.life + 1e-3) return "too little life";
+    if (a.shields > 0 && fl(h.units[u].prop[8]) + 1e-3 < a.shields) return "too little shields";
+    if (a.chargeUse > 0 && a.chargeMax > 0 && s.charges[a.chargeKey].first < a.chargeUse) return "no charges";
+    if (!metAt(u, a.needs)) return "requirement not met";
+    return "may";
+}
 bool Battle::mayUse(int u, const ADef &a) {
     US &s = st(u);
     if (s.dirty) recompute(u);
@@ -87,17 +105,21 @@ bool Battle::mayUse(int u, const ADef &a) {
     auto i = s.cd.find(a.key);
     if (i != s.cd.end() && i->second > t() + EPS) return false;
     if (a.energy > 0 && fl(h.units[u].prop[4]) + 1e-3 < a.energy) return false;
+    if (a.life > 0 && fl(h.units[u].prop[0]) <= a.life + 1e-3) return false;           // must live through paying it
+    if (a.shields > 0 && fl(h.units[u].prop[8]) + 1e-3 < a.shields) return false;
     if (a.chargeUse > 0 && a.chargeMax > 0) {
         auto &c = s.charges[a.chargeKey];
         if (!c.second && !c.first) c = {a.chargeStart > 0 ? a.chargeStart : 0, t() + a.chargeTime};
         while (c.first < a.chargeMax && a.chargeTime > 0 && c.second <= t() + EPS) { c.first++; c.second += a.chargeTime; }
         if (c.first < a.chargeUse) return false;
     }
-    return met(h.units[u].owner, a.needs);
+    return metAt(u, a.needs);
 }
 void Battle::pay(int u, const ADef &a) {
     US &s = st(u);
     if (a.energy > 0) h.units[u].prop[4] = std::max(0, h.units[u].prop[4] - fx(a.energy));
+    if (a.life > 0) h.units[u].prop[0] = std::max(1, h.units[u].prop[0] - fx(a.life));
+    if (a.shields > 0) { h.units[u].prop[8] = std::max(0, h.units[u].prop[8] - fx(a.shields)); s.hurt = t(); }
     if (a.cool > 0) s.cd[a.key] = t() + a.cool;
     if (a.chargeUse > 0 && a.chargeMax > 0) { auto &c = s.charges[a.chargeKey]; if (c.first >= a.chargeMax) c.second = t() + a.chargeTime; c.first -= a.chargeUse; if (!c.first && !c.second) c.second = t() + a.chargeTime; }
     else if (a.cool <= 0 && a.chargeTime > 0) s.cd[a.key] = t() + a.chargeTime;
@@ -110,13 +132,14 @@ bool Battle::order(int u, const Ord &o, int queue) {
     const std::string &c = d.cls;
     US &s = st(u);
     if (s.dirty) recompute(u);
+    if (!ask.compare(0, 7, "orders:") && s.def->id == ask.substr(7)) printf("O\t%.2f\t%d\t%s %d kind %d unit %d (%s) at %.1f,%.1f queue %d | now %s castAt %.2f energy %.0f\n", t(), u, o.abil.c_str(), o.cmd, o.kind, o.unit, o.unit > 0 && o.unit < (int)h.units.size() ? h.text(h.units[o.unit].type).c_str() : "", fl(o.x), fl(o.y), queue, s.q.empty() ? "-" : s.q[0].o.abil.c_str(), s.castAt, fl(h.units[u].prop[4]));      // ask=orders:TYPE: every order this type gets
     if (!s.def->can(o.abil)) {                                     // the script also says attack2 and means the attack the unit has
         bool same = false;
         if (c == "CAbilAttack" || c == "CAbilMove" || c == "CAbilStop") for (auto &z : s.def->abils) if (adef(z).cls == c) { same = true; break; }
         if (!same) { missing["order refused, not on the unit: " + o.abil + " " + s.def->id]++; return false; }
     }
     if (!ask.empty() && o.abil == ask) missing["asked for " + o.abil + " " + s.def->id + (s.abilOff.count(o.abil) ? " off by script" : s.m.abilOff.count(o.abil) ? " off by behaviour" : s.m.classOff.count(c) ? " class off" : s.m.has("DisableAbils") ? " abilities disabled" : "")]++;
-    if (s.abilOff.count(o.abil) || s.m.abilOff.count(o.abil) || (s.m.classOff.count(c) && !s.m.abilOn.count(o.abil)) || (s.m.has("DisableAbils") && c != "CAbilMove" && c != "CAbilAttack" && c != "CAbilStop")) return false;
+    if (s.abilOff.count(o.abil) || s.m.abilOff.count(o.abil) || (s.m.classOff.count(c) && !s.m.abilOn.count(o.abil)) || (s.m.has("DisableAbils") && c != "CAbilMove" && c != "CAbilAttack" && c != "CAbilStop")) { if (c != "CAbilMove" && c != "CAbilAttack" && c != "CAbilStop") audit("order refused: " + whyNot(u, d), o.abil, u); return false; }
     Ctx x;
     x.unit = u; x.player = h.units[u].owner;
     x.order = h.newOrder(o);
@@ -127,6 +150,7 @@ bool Battle::order(int u, const Ord &o, int queue) {
     a.kind = c == "CAbilMove" ? (o.cmd == 2 ? A_HOLD : o.cmd == 3 || o.cmd == 1 ? A_ATTACK : A_MOVE) : c == "CAbilAttack" ? A_ATTACK : c == "CAbilStop" ? A_STOP : A_CAST;
     US &z = st(u);
     if (a.kind == A_CAST) {
+        audit(mayUse(u, d) ? "ordered" : "ordered but " + whyNot(u, d), o.abil, u);
         if (!ask.empty() && o.abil == ask) missing["told to " + o.abil + " " + z.def->id + (z.morphTo.empty() ? "" : ", already at it") + (mayUse(u, d) ? "" : ", may not") + " -> " + d.to + " in " + std::to_string(d.morph) + (d.start.empty() ? "" : " " + d.start[0])]++;
         if (!z.morphTo.empty() && (c == "CAbilMorph" || c == "CAbilEffectInstant" || c == "CAbilBehavior")) return false;      // busy with that already
         if (c == "CAbilEffectInstant" || c == "CAbilBehavior" || c == "CAbilMorph") return cast(u, a.o);           // no approach needed
@@ -137,7 +161,8 @@ bool Battle::order(int u, const Ord &o, int queue) {
             int mate = 0;
             double near = 12;
             for (int v : live) if (v != u && there(v) && h.units[v].owner == h.units[u].owner && us[v].merge == o.abil) { double d = len(fl(h.units[v].x - h.units[u].x), fl(h.units[v].y - h.units[u].y)); if (d < near) { near = d; mate = v; } }
-            if (mate) { us[u].merge = us[mate].merge = "-"; merges.push_back({u, mate, h.cat.field("abil", o.abil, "Info.Unit"), t() + num("abil", o.abil, "Info.Time")}); }
+            audit(mate ? "merge started" : "merge waiting for a mate", o.abil, u);
+            if (mate) { us[u].merge = us[mate].merge = "-"; merges.push_back({u, mate, h.cat.field("abil", o.abil, "Info.Unit"), num("abil", o.abil, "Info.Time"), t()}); }
             return true;
         }
         if (c != "CAbilEffectTarget") { missing["ability " + c]++; return false; }
@@ -146,6 +171,7 @@ bool Battle::order(int u, const Ord &o, int queue) {
     if (queue == 0 || a.kind == A_STOP) {                          // what it is in the middle of may have to be finished first
         bool keeps = !z.q.empty() && z.q[0].kind == A_CAST && z.castAt > 0 && (z.q[0].self || adef(z.q[0].o.abil).firm[0] || adef(z.q[0].o.abil).firm[1]);
         Act first = keeps ? z.q[0] : Act();
+        if (ask == "audit" && !keeps && !z.q.empty() && z.q[0].kind == A_CAST) { const Act &f = z.q[0]; bool same = f.o.abil == o.abil && f.o.cmd == o.cmd && f.o.kind == o.kind && f.o.unit == o.unit; audit(std::string(same ? "replaced by the same order" : "replaced by another order") + (z.castAt > 0 ? " while preparing" : " while walking"), f.o.abil, u); }
         z.q.clear();
         if (keeps) z.q.push_back(first); else z.castAt = 0;
         if (z.channels > 0 && !adef(h.vm.cstr(z.channelOf)).firm[2]) cut(u, 2);
@@ -209,6 +235,7 @@ bool Battle::cast(int u, const Ord &o) {
     }
     if (u >= (int)h.units.size()) return true;
     casts++;
+    audit(autoing ? "cast by itself" : "cast", o.abil, u);
     Ctx c;
     c.unit = u; c.player = h.units[u].owner; c.unit2 = n.target;
     c.order = h.newOrder(o);
@@ -217,12 +244,13 @@ bool Battle::cast(int u, const Ord &o) {
     return true;
 }
 void Battle::startMorph(int u, const ADef &a) {
-    double wait = a.morph + (a.morphMore > 0 ? rnd() * a.morphMore : 0);
+    double late = a.morphMore > 0 ? rnd() * a.morphMore : 0, wait = a.morph + late;
     for (auto &e : a.start) if (there(u)) { Node n = here(nullptr, u); run(e, n); }
     if (!there(u)) return;
     if (wait < .05) { morph(u, a.to); return; }
     US &s = st(u);
     s.morphTo = a.to; s.morphAt = t() + wait; s.swing = 0;
+    s.morphSwitchAt = t() + std::min(wait, a.morphSwitch >= 0 ? a.morphSwitch + late : wait); s.morphed = false;      // a hellion is a hellbat .33 s in, though busy for 4 s: replays never see hellions die mid-change
 }
 void Battle::morph(int u, const std::string &to) {
     Unit &x = h.units[u];
@@ -255,7 +283,8 @@ bool Battle::autocast(int u) {
     n.caster = n.source = u; n.player = own;
     place(n.c, u); n.s = n.c;
     for (const ADef *a : l) {
-        if (a->kind == ADef::AUGMENT || !there(u) || !mayUse(u, *a)) continue;
+        if (a->kind == ADef::AUGMENT || !there(u)) continue;
+        if (!mayUse(u, *a)) { if (ask == "audit") audit("auto skipped: " + whyNot(u, *a), a->id, u); continue; }
         Ord o;
         o.abil = a->id; o.cmd = 0;
         struct Back { const ADef *&p, *v; ~Back() { p = v; } } back{askAbil, askAbil};
@@ -278,7 +307,7 @@ bool Battle::autocast(int u) {
             o.kind = 2; o.unit = v;
             if (d.speed <= 0 && gap(u, v) > a->range + .05) continue;
             mark(v, h.vm.str(a->marker), u, t() + .3);
-            if (gap(u, v) <= a->range + .05 && (a->transient || a->moves) && a->prep <= 0) { askAbil = nullptr; bool did = cast(u, o); if (did && !a->transient) return true; continue; }
+            if (gap(u, v) <= a->range + .05 && (a->transient || a->moves) && a->prep <= 0) { askAbil = nullptr; autoing = true; bool did = cast(u, o); autoing = false; if (did && !a->transient) return true; continue; }
             Act c;
             c.kind = A_CAST; c.o = o; c.self = true;
             US &s = st(u);
@@ -295,20 +324,23 @@ bool Battle::autocast(int u) {
         if (!all(a->valid, n) || (a->kind == ADef::INSTANT && !valid(a->effect, n))) continue;
         o.kind = 0;
         askAbil = nullptr;
-        if (cast(u, o) && !a->transient) return true;
+        autoing = true; bool did = cast(u, o); autoing = false;
+        if (did && !a->transient) return true;
         if (!there(u)) return true;
     }
     return false;
 }
 void Battle::augment(int u, int v) {                               // what is added to an attack on the way there, such as a charge
     for (const ADef *a : autos(*us[u].def)) {
-        if (a->kind != ADef::AUGMENT || !mayUse(u, *a)) continue;
+        if (a->kind != ADef::AUGMENT) continue;
+        if (!mayUse(u, *a)) { if (ask == "audit") audit("augment skipped: " + whyNot(u, *a), a->id, u); continue; }
         Node n;
         n.caster = n.source = u; n.player = h.units[u].owner; n.target = v; n.abil = a->sid;
         place(n.c, u); n.s = n.c; place(n.t, v);
-        if (!all(a->valid, n) || !valid(a->effect, n)) continue;
+        if (!all(a->valid, n) || !valid(a->effect, n)) { if (ask == "audit") audit("augment not valid", a->id, u); continue; }
         pay(u, *a);
         casts++;
+        audit("cast by itself", a->id, u);
         if (onAbil) onAbil(a->id, "Cast", n);
         run(a->effect, n);
         return;
@@ -423,7 +455,7 @@ void Battle::supply(int u) {
             if (!m.due) { m.due = t() + d.time; continue; }
             if (t() + EPS < m.due) continue;
             m.due += std::max(1.0, d.time);
-            if (!met(h.units[u].owner, d.needs)) continue;
+            if (!metAt(u, d.needs)) continue;
             for (int i = 0; i < d.atOnce; i++) for (auto &ty : d.units) {
                 if (!there(u) || !h.cat.find("unit", ty)) continue;
                 double a = rnd() * 6.283, r = us[u].def->radius + .5;
@@ -562,7 +594,7 @@ bool Battle::moveTo(int u, double x, double y, double stop, double dt) {
     Unit &q = h.units[u];
     double dx = x - fl(q.x), dy = y - fl(q.y), d = len(dx, dy);
     if (d <= stop) return true;
-    if (s.m.has("SuppressMoving") || q.stateOn.count(24) || (!s.m.classOff.empty() && s.m.classOff.count("CAbilMove"))) return false;
+    if (s.m.has("SuppressMoving") || q.stateOn.count(24)) return false;     // a switched-off move ability only refuses move orders: casting and attacking still walk up (the game's own roots add SuppressMoving)
     double v = speedOf(u);
     if (v <= 0) return false;
     if (s.def->accel < 100) {                                      // flyers and other heavy things gather speed
@@ -598,12 +630,29 @@ void Battle::stepUnit(int u, double dt) {
     if (x.prop[0] < x.prop[2] && !s.m.has("SuppressLifeRegen")) regen(0, s.regen[0]);
     if (x.prop[4] < x.prop[6] && !s.m.has("SuppressEnergyRegen")) regen(4, s.regen[1]);
     if (x.prop[8] < x.prop[10] && t() - s.hurt > d.shieldDelay) regen(8, s.regen[2]);
+    if (s.builtAt > 0) {                                          // forming
+        if (t() + EPS < s.builtAt) {
+            double k = .9 * dt / std::max(.1, s.builtAt - s.buildFrom);
+            x.prop[0] = std::min(x.prop[2], x.prop[0] + fx(k * fl(x.prop[2]))); x.prop[8] = std::min(x.prop[10], x.prop[8] + fx(k * fl(x.prop[10])));
+            return;
+        }
+        s.builtAt = 0;
+    }
     if (s.merge == "-") return;                                   // busy merging
     if (!s.morphTo.empty()) {                                     // busy changing shape
+        if (!s.morphed && t() + EPS >= s.morphSwitchAt) {
+            std::string to = s.morphTo;
+            morph(u, to);
+            US &z = st(u);
+            z.morphed = true;
+            if (t() + EPS >= z.morphAt) { z.morphTo.clear(); z.morphed = false; }
+            return;
+        }
         if (t() + EPS < s.morphAt) return;
         std::string to = s.morphTo;
-        s.morphTo.clear();
-        morph(u, to);
+        bool done = s.morphed;
+        s.morphTo.clear(); s.morphed = false;
+        if (!done) morph(u, to);
         return;
     }
     if (s.m.has("Stun") || s.m.has("Stasis") || x.stateOn.count(9) || x.stateOn.count(10) || ts <= 0) {
@@ -657,20 +706,21 @@ void Battle::stepUnit(int u, double dt) {
         bool self = a->self;
         const ADef &b = adef(o.abil);
         int v = o.kind == 2 ? o.unit : 0;
-        if (v && !there(v)) { next(); return; }
+        if (v && !there(v)) { audit("dropped: target gone", o.abil, u); next(); return; }
         P2 p{fl(o.x), fl(o.y)};
         double stop = b.range + d.radius;
         if (v) { place(p, v); stop += st(v).def->radius; }
         double away = v ? gap(u, v) : std::max(0.0, len(p.x - fl(x.x), p.y - fl(x.y)) - d.radius);
         if (o.kind != 0 && away > b.range + (s.castAt ? b.slop : 0) + .05) {
-            if (s.castAt || (self && (away > b.scan + 1.5 || d.speed <= 0)) || !mayUse(u, b)) { next(); return; }
+            if (s.castAt || (self && (away > b.scan + 1.5 || d.speed <= 0)) || !mayUse(u, b)) { audit(s.castAt ? "dropped: target left during the swing" : !mayUse(u, b) ? "dropped while walking: " + whyNot(u, b) : "dropped: target too far for itself", o.abil, u); next(); return; }
             if (v) mark(v, h.vm.str(b.marker), u, t() + .2);
             if (moveTo(u, p.x, p.y, stop - .05, dt) || !stalled(u)) return;
+            audit("dropped: could not get there", o.abil, u);
             next();
             return;
         }
         if (!s.castAt) {
-            if (!mayUse(u, b)) { next(); return; }
+            if (!mayUse(u, b)) { audit("dropped in range: " + whyNot(u, b), o.abil, u); next(); return; }
             s.castAt = t() + b.prep;
             if (onAbil || !b.prepEffect.empty()) {
                 Node n;
@@ -685,10 +735,13 @@ void Battle::stepUnit(int u, double dt) {
         double left = o.kind ? turn(u, p.x - fl(x.x), p.y - fl(x.y), dt) : 0;
         if (t() + EPS < us[u].castAt || (left > b.arc && d.turn > 0)) return;
         next();
-        if (cast(u, o) && there(u) && b.finish > 0) st(u).busy = t() + b.finish;
+        autoing = self; bool did = cast(u, o); autoing = false;
+        if (did && there(u) && b.finish > 0) st(u).busy = t() + b.finish;
         return;
     }
+    auto moveOff = [&](const Act &z) { const ADef &m = adef(z.o.abil); return !s.m.classOff.empty() && s.m.classOff.count(m.cls) && !s.m.abilOn.count(m.id); };
     if (a && a->kind == A_MOVE) {
+        if (moveOff(*a)) { next(); return; }
         P2 p{fl(a->o.x), fl(a->o.y)};
         double stop = .1;
         if (fights && !s.beams) { strafe(u); a = us[u].q.empty() ? nullptr : &us[u].q[0]; if (!a) return; }
@@ -752,6 +805,7 @@ void Battle::stepUnit(int u, double dt) {
         if (want) { next(); return; }
     }
     if (a && a->kind == A_ATTACK && a->o.kind == 1) {
+        if (moveOff(*a)) { next(); return; }
         if (t() + EPS < s.back) return;
         if (moveTo(u, fl(a->o.x), fl(a->o.y), .5, dt) || stalled(u)) next(); else sidestep(u);
     }
@@ -879,8 +933,12 @@ void Battle::step(double dt) {
     separate();
     for (size_t i = 0; i < merges.size(); i++) {
         Merge m = merges[i];
-        if (there(m.a) && there(m.b) && t() < m.due) continue;
-        merges.erase(merges.begin() + i--);
+        if (there(m.a) && there(m.b) && !m.to.empty() && gap(m.a, m.b) > .25 && t() < m.since + 8) {      // first they walk up to each other
+            double mx = (fl(h.units[m.a].x) + fl(h.units[m.b].x)) / 2, my = (fl(h.units[m.a].y) + fl(h.units[m.b].y)) / 2;
+            moveTo(m.a, mx, my, .05, dt); moveTo(m.b, mx, my, .05, dt);
+            continue;
+        }
+        merges.erase(merges.begin() + i--);          // then the new unit appears at once and forms, as in the replays (unit init, done 12 s later)
         if (!there(m.a) || !there(m.b) || m.to.empty()) { for (int u : {m.a, m.b}) if (there(u)) us[u].merge.clear(); continue; }
         int owner = h.units[m.a].owner, x = (h.units[m.a].x + h.units[m.b].x) / 2, y = (h.units[m.a].y + h.units[m.b].y) / 2, face = h.units[m.a].face, old = m.a;
         int u = h.makeUnit(m.to, owner, x, y, face);
@@ -888,6 +946,12 @@ void Battle::step(double dt) {
         Ctx q; q.player = owner; q.unit = old; q.unit2 = u;
         h.fire(E_CREATED, q, [&](const Reg &r) { return (!r.unit || r.unit == old) && h.vm.cstr(r.s).empty(); });
         h.killUnit(m.a, 0, true); h.killUnit(m.b, 0, true);
+        if (there(u) && m.time > .05) {
+            US &z = st(u);
+            z.builtAt = t() + m.time; z.buildFrom = t();
+            Unit &q = h.units[u];
+            q.prop[0] = std::max(1, q.prop[2] / 10); q.prop[8] = q.prop[10] / 10;
+        }
     }
     for (size_t i = 0; i < missiles.size(); i++) {
         Missile m = missiles[i];
@@ -899,8 +963,10 @@ void Battle::step(double dt) {
         Node n = *m.n;
         n.up = m.n;
         n.t = m.to; n.target = there(m.target) ? m.target : 0;
+        n.source = m.ride && there(m.ride) ? m.ride : 0; n.s = m.p;     // what lands is the source of the impact (the missile): a scarab's Suicide ends the scarab, not the reaver     // what lands is the source of the impact: a scarab's Suicide (SourceUnit) ends the scarab, not the reaver
         run(str("effect", m.eff, "ImpactEffect"), n);
         run(str("effect", m.eff, "FinishEffect"), n);
+        if (m.ride && there(m.ride) && us[m.ride].released) h.killUnit(m.ride, m.ride, false);      // released ammunition that flew as the missile itself (a brood lord's escort) dies where it lands, by its own hand as in the replays
     }
     missiles.erase(std::remove_if(missiles.begin(), missiles.end(), [](const Missile &m) { return m.done; }), missiles.end());
     stepPersists();
@@ -921,7 +987,10 @@ void Battle::stepPersists() {                                      // effects th
                 if (p.count <= 0 && p.next <= t() + EPS) p.next = t() + .0625;
                 Node n = *p.n;
                 if (there(n.target)) place(n.t, n.target);
-                if (!p.valid.empty() && !all(p.valid, n)) { persists[i].cancelled = true; continue; }
+                if (!p.valid.empty() && !all(p.valid, n)) {
+                    if (ask == "persist") { std::function<std::string(const VDef &)> why = [&](const VDef &v) -> std::string { if (v.c == VDef::COMBINE && !v.any && !v.neg) for (auto c : v.list) if (!check(*c, n)) return why(*c); return v.id; }; for (auto v : p.valid) if (!check(*v, n)) { std::string w = why(*v); w += there(n.target) ? " target " + st(n.target).def->id + " mask " + std::to_string(maskOf(n.target)) + (seen(n.target, n.player) ? " seen" : " unseen") + " p" + std::to_string(n.player) + " o" + std::to_string(h.units[n.target].owner) : " target gone"; missing["persist ended " + p.eff + ": " + w]++; break; } }
+                    persists[i].cancelled = true; continue;
+                }
                 P2 o = p.off.empty() ? P2() : p.off[k % p.off.size()];
                 if (o.x || o.y) { n.t = {n.t.x - p.dir.x * o.y - p.dir.y * o.x, n.t.y - p.dir.y * o.y + p.dir.x * o.x}; n.target = 0; }
                 std::string eff = p.effs.empty() ? "" : p.effs[k % p.effs.size()];

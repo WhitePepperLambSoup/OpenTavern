@@ -78,7 +78,7 @@ struct ADef {                                       // an ability as far as unit
     std::string id, cls, effect, prepEffect, needs, key, chargeKey, to, marker;
     int32_t sid = 0;
     bool known = false, automatic = false, defensive = false, moves = false, transient = false, firm[4] = {};      // firm: prep, cast, channel, finish cannot be interrupted
-    double range = 5, slop = 1, scan = 5, arc = 0, prep = 0, finish = 0, energy = 0, cool = 0, chargeTime = 0, morph = 0, morphMore = 0;
+    double range = 5, slop = 1, scan = 5, arc = 0, prep = 0, finish = 0, energy = 0, life = 0, shields = 0, cool = 0, chargeTime = 0, morph = 0, morphMore = 0, morphSwitch = -1;     // morphSwitch: when the stats (and so the type) change, the Stats section's delay
     int chargeMax = 0, chargeStart = 0, chargeUse = 0, countMin = 0, countMax = 0;
     Filter f, tf;
     Conds valid;
@@ -122,7 +122,9 @@ struct US {                                         // battle state of one unit
     std::string swingWith, merge, morphTo;
     P2 progress;
     double maxAdd[3] = {};
-    double rush = 0, back = 0, busy = 0, castAt = 0, autoAt = 0, morphAt = 0, rate = 1;
+    double rush = 0, back = 0, busy = 0, castAt = 0, autoAt = 0, morphAt = 0, morphSwitchAt = 0, rate = 1;
+    bool morphed = false;                           // changing shape: already of the new type (its stats switched), still busy until morphAt
+    double builtAt = 0, buildFrom = 0;                // still forming (a merged archon): does nothing, life and shields grow from a tenth
     std::vector<Mark> marks;
     std::map<std::string, std::pair<int, double>> charges;
     Heal heal;
@@ -138,7 +140,7 @@ using MDef = std::vector<Phase>;
 struct Missile { NodeP n; std::string eff, ammo; P2 p, to, dir; int target = 0; double speed = 10, h = 0, age = 0; bool done = false; int id = 0, ride = 0; const MDef *way = nullptr; int at = 0; double gone = 0, out = 0, since = 0; };       // ride: the unit that flies itself
 struct Persist { NodeP n; std::string eff; Conds valid; std::vector<std::string> effs; std::vector<double> periods; std::vector<P2> off; P2 dir; int count = 0, at = 0, hold = 0; double next = 0, end = 0; bool done = false, cancelled = false, endless = false, channel = false; };
 
-struct Merge { int a, b; std::string to; double due; };
+struct Merge { int a, b; std::string to; double time, since; };     // the two walk together, then the new unit forms for time seconds
 struct Eye { double x, y, r; int owner; };
 
 struct Battle {
@@ -212,6 +214,7 @@ struct Battle {
     std::map<std::string, GDef> gdefs;
     std::unordered_map<const UDef *, std::vector<const GDef *>> makersOf;
     std::map<std::pair<int, std::string>, std::pair<double, bool>> allow;
+    bool autoing = false;                             // the cast under way was chosen by the unit itself
     const ADef *askAbil = nullptr;                  // whose markers a condition asks about
     const std::string *askEff = nullptr;
     uint64_t bSelf, bPlayer, bNeutral, bAlly, bEnemy, bVisible, bDead, bHidden, bInv, bStasis, bCloak, bBury, bHallu, bSummon, bUncom, bPassive, bBenign;
@@ -245,6 +248,10 @@ struct Battle {
     Where whereOf(const Node &n, const char *kind, const std::string &id, const char *field, const char *def) { return where(n, loc(kind, id, field, def)); }
     double require(const std::string &node, int player, int depth = 0);
     bool met(int player, const std::string &requirement);
+    int reqUnit = 0;                                  // the unit that requirements counting "at unit" look at (a validator's caster)
+    bool metAt(int u, const std::string &requirement) { int was = reqUnit; reqUnit = tune("atunit", 1) > .5 ? u : 0; bool r = met(u > 0 && u < (int)h.units.size() ? h.units[u].owner : 0, requirement); reqUnit = was; return r; }
+    std::map<std::string, bool> perUnitReq;           // requirements with a count "at unit" in them: these are never kept per player
+    bool perUnit(const std::string &node, int depth = 0);
     bool check(const VDef &v, const Node &n);
     bool all(const Conds &l, const Node &n) { for (auto v : l) if (!check(*v, n)) return false; return true; }
     bool valid(const std::string &effect, const Node &n);
@@ -262,6 +269,8 @@ struct Battle {
     void startMorph(int u, const ADef &a);
     const std::vector<const ADef *> &autos(const UDef &d);
     bool mayUse(int u, const ADef &a);
+    std::string whyNot(int u, const ADef &a);                   // what keeps a unit from using an ability, for ask=audit
+    void audit(const std::string &what, const std::string &abil, int u) { if (ask == "audit" && u > 0 && u < (int)us.size() && us[u].def) missing["audit " + abil + " " + us[u].def->id + " " + what]++; }
     void pay(int u, const ADef &a);
     bool autocast(int u);
     void augment(int u, int v);

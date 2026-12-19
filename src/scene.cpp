@@ -20,7 +20,18 @@ void SceneMaker::load(const std::function<std::string(const char *)> &text) {
     auto look = [&](const std::string &s) { auto i = looks.find(s); return i == looks.end() ? -1 : i->second; };
     for (auto &l : cut(text("fx.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 7) fx[f[0]] = {name(f[1]), name(f[3]), look(f[2] + "@" + f[5]), look(f[4] + "@" + f[6])}; }
     for (auto &l : cut(text("deaths.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 6) { Death d; d.sound = name(f[1]); d.voice = name(f[2]); d.body = look(f[3]); d.say = name(f[5]); deaths[f[0]] = d; } }
-    for (auto &l : cut(text("beams.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 4 && look(f[2]) >= 0) beams[f[0]].push_back({f[1][0], look(f[2])}); }
+    for (auto &l : cut(text("beams.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 4 && look(f[2]) >= 0) { if (f[0][0] == '@') trail[f[0].substr(1)] = look(f[2]); else beams[f[0]].push_back({f[1][0], look(f[2])}); } }
+    for (auto &l : cut(text("tints.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 5) tints[f[0]].push_back({name(f[1]), {(float)atof(f[2].c_str()), (float)atof(f[3].c_str()), (float)atof(f[4].c_str())}}); }
+    for (auto &l : cut(text("shields.tsv"), '\n')) {
+        auto f = cut(l, '\t');
+        int k = f.size() > 2 ? (f[0] == "V" ? f[1][0] : f[2][0]) : 0;
+        k = k == 'F' ? 0 : k == 'H' ? 1 : k == 'A' ? 2 : -1;
+        if (k < 0) continue;
+        if (f[0] == "V" && f.size() >= 8) plates[k] = {look("a:" + f[2]), look("a:" + f[3]), (float)atof(f[4].c_str()), (float)atof(f[5].c_str()), (float)atof(f[6].c_str()), (float)atof(f[7].c_str())};
+        else if (f[0] == "E") shieldHit[f[1]] = k;
+    }
+    for (auto &l : cut(text("units.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() == 2 && f[1] == "-") quiet.insert(f[0]); }
+    for (auto &l : cut(text("casts.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 4) castAnim[f[0] + ":" + f[1] + ":" + f[2]] = f[3]; }
     for (auto &l : cut(text("links.tsv"), '\n')) { auto f = cut(l, '\t'); if (f.size() >= 13) links[f[0] + ":" + f[1] + ":" + f[2]].push_back({f[3][0], name(f[4]), name(f[5]), look(f[6] + "@" + f[7]), (float)atof(f[8].c_str()), (float)atof(f[9].c_str()), atoi(f[10].c_str()), f[11][0] == '-' ? (char)0 : f[11][0], f[12][0] == '1', f[12][0] == '2'}); }
 }
 void SceneMaker::spark(Host &h, int look, double x, double y, float hgt, float face, int unit, int team, float scale, char spot) {
@@ -91,6 +102,10 @@ void SceneMaker::listen(Host &h) {
     };
     h.battle->onAbil = [this, p](const std::string &id, const char *stage, const Node &n) {
         Host &h = *p;
+        if (!castAnim.empty() && n.caster > 0 && n.caster < (int)h.units.size()) {         // the caster lifts its arms, aims, works
+            auto c = castAnim.find(id + ":" + stage + ":" + h.vm.cstr(h.units[n.caster].type));
+            if (c != castAnim.end()) spellOf[n.caster] = {c->second, h.now, !strcmp(stage, "Channel")};
+        }
         auto l = links.find("A:" + id + ":" + stage);
         if (l == links.end() || hypot(n.c.x - h.view.x.v, n.c.y - h.view.y.v) > reach) return;
         for (auto &k : l->second) {
@@ -101,6 +116,26 @@ void SceneMaker::listen(Host &h) {
             if (!k.sound.empty()) h.hearAt(k.sound, at.x, at.y);
             spark(h, k.look, at.x, at.y, is ? (float)(h.battle->st(u).def->height + fl(h.units[u].h)) : 0.f, is ? (float)fl(h.units[u].face) : 270.f, u, n.player, size(h, k, u), k.spot);
         }
+    };
+    h.battle->onHit = [this, p](int u, int by, const std::string &eff, double done, double, double left) {      // shields that take a blow light up
+        Host &h = *p;
+        if (done <= 0 || u <= 0 || u >= (int)h.units.size() || (left <= 0 && (u >= (int)shieldWas.size() || shieldWas[u] <= 0))) return;
+        if (u < (int)shieldWas.size()) shieldWas[u] = (float)left;
+        auto i = shieldHit.find(eff);
+        if (i == shieldHit.end()) return;
+        const Plate &k = plates[i->second];
+        auto &q = h.units[u];
+        double x = fl(q.x), y = fl(q.y);
+        if (k.look < 0 || hypot(x - h.view.x.v, y - h.view.y.v) > reach) return;
+        double a = fl(q.face) * .0174533;
+        if (by > 0 && by < (int)h.units.size() && by != u && (h.units[by].x != q.x || h.units[by].y != q.y)) a = atan2(fl(h.units[by].y) - y, fl(h.units[by].x) - x);
+        auto w = looks.find(h.vm.cstr(q.type));
+        float r = w != looks.end() && w->second < (int)wide.size() ? wide[w->second] : (float)h.battle->st(u).def->radius;
+        if (k.hi > 0) r = std::max(k.lo, std::min(k.hi, r));
+        const float tall = (float)(h.battle->st(u).def->height + fl(q.h));
+        spark(h, k.look, x, y, tall, (float)(a * 57.29578), u, q.owner, r, 'c');
+        const float big = k.strong > k.weak ? std::max(0.f, std::min(1.f, (float)(done - k.weak) / (k.strong - k.weak))) : .5f;      // light blows make small ripples
+        if (k.ripple >= 0) spark(h, k.ripple, x + cos(a) * r, y + sin(a) * r, tall + std::min(r, 1.f) * .8f, (float)(a * 57.29578), 0, q.owner, .6f + .6f * big, 0);
     };
     h.battle->onBehavior = [this, p](int u, int32_t b, bool on) {
         Host &h = *p;
@@ -148,6 +183,15 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
         }
         else if (T - z.swungAt < .7) { u.anim = 'a'; u.age = (float)((T - z.swungAt) * 1000); }
         else { u.anim = T - z.moving < .15 ? 'w' : 's'; u.age = (float)(h.now % 100000000 + i * 377 % 4000); }
+        if (!spellOf.empty()) {
+            auto c = spellOf.find(i);
+            if (c != spellOf.end()) {
+                const Spell &k = c->second;
+                const int64_t age = h.now - k.at;
+                if (dead || u.anim == 'w' || (k.hold ? z.channels <= 0 || age > 20000 : age > 1300)) spellOf.erase(c);
+                else { u.act = k.act; u.age = (float)age; if (!k.hold) u.anim = 'a'; }      // once through, or held while it channels
+            }
+        }
         u.flash = !dead && T - z.fired < .09;
         u.life = (float)fl(q.prop[0]); u.lifeMax = (float)fl(q.prop[2]); u.energy = (float)fl(q.prop[4]); u.energyMax = (float)fl(q.prop[6]); u.shield = (float)fl(q.prop[8]); u.shieldMax = (float)fl(q.prop[10]);
         auto own = h.mainActor.find(i);
@@ -158,6 +202,17 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
             if (!a.anim.empty() && u.anim == 's') { u.act = a.anim; u.age = (float)(h.now - a.animAt); }
             if (!a.model.empty()) { auto k = named(a.model); if (k != looks.end()) u.look = k->second; }
         }
+        if (!dead && !tints.empty()) {                         // the colour its behaviours give it; of several, one
+            const float *c = nullptr;
+            for (auto &e : q.beh) {
+                auto t = tintOf.find(e.first);
+                if (t == tintOf.end()) { auto l = tints.find(h.vm.cstr(e.first)); t = tintOf.emplace(e.first, l == tints.end() ? nullptr : &l->second).first; }
+                if (t->second) for (auto &k : *t->second) if (k.only.empty() || k.only == h.vm.cstr(q.type)) c = k.rgb;
+            }
+            if (c) for (int j = 0; j < 3; j++) u.tint[j] *= c[j];
+        }
+        if ((int)shieldWas.size() <= i) shieldWas.resize(h.units.size() + 64);
+        shieldWas[i] = u.shield;
         s.units.push_back(u);
         if (!dead && hypot(u.x - s.cx, u.y - s.cy) < reach - 5) for (auto &e : q.beh) {
             auto c = auras.find(e.first);
@@ -225,9 +280,18 @@ std::shared_ptr<Scene> SceneMaker::make(Host &h) {
     }
     sparks.erase(std::remove_if(sparks.begin(), sparks.end(), [&](const Spark &k) { return h.now - k.t0 > k.len || h.now < k.t0; }), sparks.end());
     for (auto &m : b.missiles) {
+        if (m.ride || (!quiet.empty() && quiet.count(m.ammo))) continue;     // a unit that flies itself is drawn as itself; of the others the game shows nothing either
         auto k = looks.find(m.ammo);
+        if (k == looks.end() && !h.cat.find("unit", m.ammo)) { quiet.insert(m.ammo); continue; }
         if (!m.id) const_cast<Missile &>(m).id = ++missileIds;
         s.missiles.push_back({m.id, k == looks.end() ? -1 : k->second, m.n->player, (float)m.p.x, (float)m.p.y, (float)m.h, atan2f((float)m.dir.y, (float)m.dir.x) * 57.29578f});
+        auto tr = trail.empty() ? trail.end() : trail.find(m.ammo);
+        if (tr == trail.end() || hypot(m.p.x - s.cx, m.p.y - s.cy) > reach) continue;
+        SThing t;                                              // a beam from the missile to what it flies at
+        t.id = (1ll << 53) + m.id; t.look = tr->second; t.beam = t.loop = true; t.team = m.n->player; t.age = (float)(m.age * 1000);
+        t.x = (float)m.p.x; t.y = (float)m.p.y; t.h = (float)m.h; t.tx = (float)m.to.x; t.ty = (float)m.to.y; t.th = .05f;
+        if (m.target > 0 && m.target < (int)h.units.size() && h.units[m.target].alive) { auto &q = h.units[m.target]; t.aim = m.target; t.tx = (float)fl(q.x); t.ty = (float)fl(q.y); t.th = (float)(b.st(m.target).def->height + fl(q.h)) + .5f; }
+        s.things.push_back(t);
     }
     // the interface, back to front
     std::vector<std::pair<int, int>> dl, cl;

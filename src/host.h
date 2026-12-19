@@ -102,6 +102,7 @@ struct Unit {
     int32_t type = 0, x = 0, y = 0, face = 0, h = 0;
     int owner = 0, color = -1;
     bool alive = true, removed = false;
+    bool stand = false;                          // a placeholder ("precursor") an effect made, such as where a knockback lands: no real unit
     int32_t prop[47] = {};
     std::map<int32_t, int> beh;
     std::map<int, int32_t> custom;
