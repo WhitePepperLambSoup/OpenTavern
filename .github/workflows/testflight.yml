@@ -27,7 +27,7 @@ defaults:
     shell: bash
 jobs:
   testflight:
-    runs-on: macos-15
+    runs-on: xcode-27                                         # App Store Connect takes only apps built with a recent SDK
     timeout-minutes: 60
     env:
       MODE: ${{ inputs.mode || 'archive' }}
@@ -47,8 +47,35 @@ jobs:
           for n in ASC_KEY_ID ASC_ISSUER_ID ASC_KEY_P8 TEAM_ID; do [ -n "${!n}" ] || missing="$missing $n"; done
           [ -z "$missing" ] || { echo "::error::missing repository secrets:$missing"; exit 1; }
           mkdir -p "$RUNNER_TEMP/keys"
-          printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" | tr -d '\r' > "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
           chmod 600 "$RUNNER_TEMP/keys/AuthKey_$ASC_KEY_ID.p8"
+      - name: Check the key and the app with Apple
+        if: env.MODE == 'upload'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" install --quiet pyjwt cryptography
+          "$RUNNER_TEMP/py/bin/python" - <<'PY'
+          import json, os, time, urllib.error, urllib.parse, urllib.request
+          import jwt
+          e = os.environ
+          key = open(f"{e['RUNNER_TEMP']}/keys/AuthKey_{e['ASC_KEY_ID']}.p8").read()
+          try:
+              token = jwt.encode({"iss": e["ASC_ISSUER_ID"], "iat": int(time.time()), "exp": int(time.time()) + 600, "aud": "appstoreconnect-v1"},
+                                 key, algorithm="ES256", headers={"kid": e["ASC_KEY_ID"], "typ": "JWT"})
+          except Exception as x:
+              raise SystemExit(f"::error::the secret ASC_KEY_P8 is not a usable private key: {type(x).__name__}")
+          url = "https://api.appstoreconnect.apple.com/v1/apps?" + urllib.parse.urlencode({"filter[bundleId]": e["BUNDLE_ID"]})
+          try:
+              data = json.load(urllib.request.urlopen(urllib.request.Request(url, headers={"Authorization": "Bearer " + token})))
+          except urllib.error.HTTPError as x:
+              raise SystemExit(f"::error::App Store Connect refused the key ({x.code}): {x.read().decode()[:400]}")
+          apps = [a["attributes"]["name"] for a in data["data"]]
+          print(f"the key works; apps with the bundle id {e['BUNDLE_ID']}: {apps}")
+          if not apps:
+              raise SystemExit(f"::error::App Store Connect has no app with the bundle id {e['BUNDLE_ID']}")
+          PY
       - name: FreeType
         run: git clone --quiet --depth 1 --branch VER-2-13-3 https://github.com/freetype/freetype.git ios/freetype
       - name: XcodeGen
