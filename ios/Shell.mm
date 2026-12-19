@@ -47,17 +47,24 @@ void shellSorry(const char *title, const char *text) {
 void shellLeave(void) { dispatch_async(dispatch_get_main_queue(), ^{ exit(0); }); }       // the player chose to quit: iOS has no such thing, so the app just ends
 
 // ---------------------------------------------------------------- sound
-static OSStatus feed(void *, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32 frames, AudioBufferList *io) {
+static std::atomic<int> gaps{0};
+static double lastTime = -1, lastFrames = 0;
+int shellSoundGaps(void) { return gaps.exchange(0); }
+static OSStatus feed(void *, AudioUnitRenderActionFlags *, const AudioTimeStamp *ts, UInt32, UInt32 frames, AudioBufferList *io) {
+    if (ts && (ts->mFlags & kAudioTimeStampSampleTimeValid)) {   // a piece that came too late shows as a jump in the time of the next one
+        if (lastTime >= 0 && ts->mSampleTime - lastTime > lastFrames * 1.5 + 1) gaps++;
+        lastTime = ts->mSampleTime; lastFrames = frames;
+    }
     tavernMix((int16_t *)io->mBuffers[0].mData, (int)frames);
     return noErr;
 }
 static void loud(BOOL on) {                                     // main thread
-    if (!on || !soundWanted || !seen) { if (speaker) AudioOutputUnitStop(speaker); return; }
+    if (!on || !soundWanted || !seen) { if (speaker) AudioOutputUnitStop(speaker); lastTime = -1; return; }
     AVAudioSession *s = AVAudioSession.sharedInstance;
     if (!speaker) {
         [s setCategory:AVAudioSessionCategorySoloAmbient error:nil];        // silent when the phone is set to silent, as games are
         [s setPreferredSampleRate:48000 error:nil];
-        [s setPreferredIOBufferDuration:.01 error:nil];
+        [s setPreferredIOBufferDuration:.02 error:nil];          // more room when the whole chip is busy loading
         AudioComponentDescription d = {kAudioUnitType_Output, kAudioUnitSubType_RemoteIO, kAudioUnitManufacturer_Apple, 0, 0};
         AudioComponent c = AudioComponentFindNext(NULL, &d);
         if (!c || AudioComponentInstanceNew(c, &speaker)) { speaker = NULL; tavernNote("no sound output"); return; }

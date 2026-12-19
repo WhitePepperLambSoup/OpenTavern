@@ -440,8 +440,8 @@ static void play(std::string args) {
         if (n - noted > 15000) {
             auto &p = f.r.spent;
             const double k = 1. / frames;
-            say("%.0f frames per second, slowest %.0f ms, step %d; processor %.1f ms: bones %.1f, shadows %.1f, ground %.1f, units %.1f, particles %.1f (late %.1f), interface %.1f; waiting %.1f ms, %.1f of them for the window; %d units, %d triangles and %d for shadows, %d particles; %d sounds, %d left out; game second %lld, %d ms late; memory %zu MB, %zu MB left; heat %d; gl error %x",
-                frames * 1000.0 / (n - noted), worst, f.r.step, sum * k, p[0] * k, p[5] * k, p[2] * k, p[3] * k, p[6] * k, p[1] * k, drawing * k, waited * k, (p[4] + f.r.small.took) * k, f.r.drawn, f.r.triangles, f.r.cast, f.r.specks, (int)g.sound.started, (int)g.sound.dropped, (long long)g.h.now / 1000, (int)g.behind, memUsed(), memLeft(), shellHeat(), glGetError());
+            say("%.0f frames per second, slowest %.0f ms, step %d; processor %.1f ms: bones %.1f, shadows %.1f, ground %.1f, units %.1f, particles %.1f (late %.1f), interface %.1f; waiting %.1f ms, %.1f of them for the window; %d units, %d triangles and %d for shadows, %d particles; %d sounds, %d left out, slowest mix %.1f ms, %d gaps; game second %lld, %d ms late; memory %zu MB, %zu MB left; heat %d; gl error %x",
+                frames * 1000.0 / (n - noted), worst, f.r.step, sum * k, p[0] * k, p[5] * k, p[2] * k, p[3] * k, p[6] * k, p[1] * k, drawing * k, waited * k, (p[4] + f.r.small.took) * k, f.r.drawn, f.r.triangles, f.r.cast, f.r.specks, (int)g.sound.started, (int)g.sound.dropped, g.sound.slowest.exchange(0) / 1000., shellSoundGaps(), (long long)g.h.now / 1000, (int)g.behind, memUsed(), memLeft(), shellHeat(), glGetError());
             noted = n; frames = 0; sum = worst = waited = drawing = 0;
             f.r.small.took = 0;
             for (double &q : f.r.spent) q = 0;
